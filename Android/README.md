@@ -9,6 +9,7 @@ An experimental Android port of Ventoy, maintained in the `Android-release` bran
 - Android SDK Platform 36 and Build Tools 36.0.0.
 - Gradle 8.13 (provided through the included wrapper).
 - Android Gradle Plugin 8.13.2.
+- Android NDK r28c (`28.2.13676358`) and CMake 3.22.1.
 
 ## Build
 
@@ -40,24 +41,26 @@ The expected debug APK location is `app/build/outputs/apk/debug/app-debug.apk`. 
 | Path | Purpose |
 | --- | --- |
 | `app/src/main/java/com/sumon/ventoy/` | Android application and USB inspection code |
+| `app/src/main/cpp/` | JNI USB endpoint recovery and CMake configuration |
+| `app/src/test/` | Host JVM and Android regression tests |
 | `app/src/main/res/` | Resources, themes and launcher icons |
 | `app/src/main/AndroidManifest.xml` | Application and USB host declarations |
 | `gradle/wrapper/` | Gradle wrapper and distribution checksum |
 | `../.github/workflows/android-build.yml` | Debug build, unit tests and lint |
-| `../.github/workflows/android-codeql.yml` | Java security analysis |
-| `../.github/workflows/android-regression.yml` | Foundation integrity checks |
+| `../.github/workflows/android-codeql.yml` | Java/Kotlin and native C/C++ security analysis |
+| `../.github/workflows/android-regression.yml` | Foundation integrity checks and unit tests |
 
 ## Current development status
 
-The application includes preliminary USB mass-storage discovery, permission handling, read-only SCSI block access, MBR/GPT inspection, heuristic Ventoy detection, settings and installation dialog previews. The confirmation action is preview-only. USB transport recovery fails closed when host-side endpoint reset cannot be guaranteed; cancellation checks occur between verified EFI write batches and other installation stages. These features require build and physical-device verification.
+The application implements USB mass-storage discovery, permission handling, BOT transport, SCSI block access, REQUEST SENSE diagnostics, MBR/GPT inspection, heuristic Ventoy detection, settings and installation dialog previews. GET MAX LUN discovers logical units, but production commands remain restricted to LUN 0. The optional JNI backend uses usbfs endpoint recovery to reset host and device endpoint state; unsuccessful recovery closes the transport. Failed writes are not automatically replayed. The confirmation action is preview-only. Cancellation checks occur between verified EFI write batches and other installation stages. Physical USB qualification remains pending.
 
-Public installation and update operations remain disabled. Experimental internal code implements SCSI block writes with read-back verification, MBR/GPT metadata, Ventoy boot-region generation, exFAT formatting and EFI image installation. These routines can modify or erase disk contents when invoked by authorized engineering callers; they are not exposed as public installation actions. Native Ventoy integration, the update engine, physical USB validation and end-to-end boot compatibility validation remain incomplete. Disk-image tests and optional QEMU boot observations do not establish production readiness. The current project must not be treated as a working Ventoy installer.
+Public installation and update operations remain disabled. Experimental internal code implements SCSI block writes with read-back verification, MBR/GPT metadata, Ventoy boot-region generation, exFAT formatting and EFI image installation. These routines can modify or erase disk contents when invoked by authorized engineering callers; they are not exposed as public installation actions. Native USB recovery is integrated; this is not a complete port of the upstream native Ventoy engine. The update engine, physical USB validation and end-to-end boot compatibility validation remain incomplete. Disk-image tests and optional QEMU boot observations do not establish production readiness. The current project must not be treated as a working Ventoy installer.
 
 ## Continuous integration
 
-Android workflows run on pushes to `Android-release`, `android-release` and `for-android-development`, and on pull requests targeting either release-branch spelling. They can also be started manually. All Android jobs use `ubuntu-latest`, Java 17 and SHA-pinned GitHub Actions. Superseded automatic runs are cancelled; manually requested asset builds have independent concurrency groups. The build workflow runs assembly, unit tests, lint and independent exFAT checks, and uploads successful debug APK artifacts for three days. The regression workflow validates the project foundation and runs unit tests. CodeQL analyzes Android Java/Kotlin sources with security-extended queries. Robolectric retrieves runtime dependencies from Maven Central (`https://repo.maven.apache.org/maven2`).
+Android workflows run on pushes to `Android-release`, `android-release` and `for-android-development`, and on pull requests targeting either release-branch spelling. They can also be started manually. All Android jobs use `ubuntu-latest`, Java 17 and SHA-pinned GitHub Actions. Superseded automatic runs are cancelled; manually requested asset builds have independent concurrency groups. The build workflow runs assembly, unit tests, lint and independent exFAT checks, and uploads successful debug APK artifacts for three days. The build and regression workflows provision the pinned NDK and CMake. The build verifies native recovery library packaging for arm64-v8a, armeabi-v7a, x86 and x86_64. The regression workflow validates the project foundation and runs unit tests. Separate CodeQL jobs analyze Android Java/Kotlin and the ARM64 native C build with security-extended queries. Robolectric retrieves runtime dependencies from Maven Central (`https://repo.maven.apache.org/maven2`).
 
-Manual builds can supply an upstream Ventoy version and trusted archive SHA-256 to prepare installation assets, generate MBR/GPT disk images and capture BIOS/UEFI QEMU screenshots. Screenshots require manual inspection and do not prove bootability. See [physical USB validation](USB_TESTING.md) for release gates. CI and physical verification remain required.
+Manual builds can supply an upstream Ventoy version and trusted archive SHA-256 to prepare installation assets, generate MBR/GPT disk images and capture BIOS/UEFI QEMU screenshots. Screenshots require manual inspection and do not prove bootability. See [physical USB validation](USB_TESTING.md) for release gates. All six push and pull-request workflow runs passed for commit `262b92c05f8a08178de02bfb47ac1b3107fbc060`. This is a historical verification result, not a guarantee for later commits or physical USB devices.
 
 ## Contributing
 
