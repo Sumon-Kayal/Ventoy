@@ -2,9 +2,9 @@ name: Android Build
 
 on:
   push:
-    branches: [android-release]
+    branches: [android-release, Android-release, for-android-development]
   pull_request:
-    branches: [android-release]
+    branches: [android-release, Android-release]
   workflow_dispatch:
     inputs:
       ventoy_version:
