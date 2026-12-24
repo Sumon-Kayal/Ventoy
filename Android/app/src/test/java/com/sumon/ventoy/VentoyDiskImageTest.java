@@ -16,8 +16,20 @@ public class VentoyDiskImageTest {
         int writes;
         Image() throws IOException {
             path = Files.createTempFile("ventoy-test-", ".img").toFile();
-            file = new RandomAccessFile(path, "rw");
-            file.setLength(SECTORS * 512);
+            RandomAccessFile opened = null;
+            try {
+                opened = new RandomAccessFile(path, "rw");
+                opened.setLength(SECTORS * 512);
+                file = opened;
+            } catch (IOException | RuntimeException failure) {
+                if (opened != null) {
+                    try { opened.close(); }
+                    catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+                }
+                try { Files.deleteIfExists(path.toPath()); }
+                catch (IOException | RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+                throw failure;
+            }
         }
         public byte[] readCommand(byte[] cdb, int length) throws IOException {
             if ((cdb[0] & 255) == 0x25)
