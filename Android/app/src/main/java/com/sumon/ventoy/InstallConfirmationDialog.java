@@ -12,7 +12,17 @@ import android.widget.TextView;
 public final class InstallConfirmationDialog {
     private InstallConfirmationDialog() {}
 
+    interface Callback {
+        void onConfirmed(UsbDevice device, long capacityBytes,
+                         VentoyDiskLayout.Scheme scheme, long reserveMiB);
+    }
+
     public static void show(Activity activity, UsbDevice device, long capacityBytes) {
+        show(activity, device, capacityBytes, VentoyDiskLayout.Scheme.MBR, 0, null);
+    }
+
+    static void show(Activity activity, UsbDevice device, long capacityBytes,
+                     VentoyDiskLayout.Scheme scheme, long reserveMiB, Callback callback) {
         if (device == null || capacityBytes <= 0 || activity.isFinishing()) return;
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -26,19 +36,37 @@ public final class InstallConfirmationDialog {
                 device.getDeviceName(), device.getVendorId(), device.getProductId(),
                 Formatter.formatFileSize(activity, capacityBytes)));
         content.addView(details);
+        TextView options = new TextView(activity);
+        options.setText("Partition style: " + scheme + "\nReserved space: " + reserveMiB + " MiB");
+        content.addView(options);
         CheckBox acknowledge = new CheckBox(activity);
         acknowledge.setText(R.string.confirm_acknowledgement);
         content.addView(acknowledge);
         TextView preview = new TextView(activity);
         preview.setText(R.string.confirm_preview);
-        content.addView(preview);
+        if (callback == null) content.addView(preview);
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle(R.string.confirm_install_title)
                 .setView(content)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.install_action_unavailable, null)
+                .setPositiveButton(callback == null ? activity.getString(R.string.install_action_unavailable) : "Erase and install", null)
                 .create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        acknowledge.setOnCheckedChangeListener((button, checked) ->
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(checked && callback != null));
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (callback == null || !acknowledge.isChecked() || activity.isFinishing()) return;
+            android.hardware.usb.UsbManager manager =
+                    activity.getSystemService(android.hardware.usb.UsbManager.class);
+            if (manager == null || !device.equals(manager.getDeviceList().get(device.getDeviceName()))
+                    || !manager.hasPermission(device)) {
+                acknowledge.setChecked(false);
+                warning.setText("USB device disconnected or permission lost. Reinspect before installing.");
+                return;
+            }
+            dialog.dismiss();
+            callback.onConfirmed(device, capacityBytes, scheme, reserveMiB);
+        });
     }
 }
