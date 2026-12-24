@@ -22,6 +22,7 @@ final class VentoyPartitionInstaller {
         checkCancelled();
         if (gpt != null) {
             disk.writeBlocksVerified(gpt.backupEntriesLba, 32, gpt.entries, 0);
+            checkCancelled();
             disk.writeBlocksVerified(gpt.backupHeaderLba, 1, gpt.backupHeader, 0);
         } else {
             // Remove stale standard backup GPT header when switching to MBR.
