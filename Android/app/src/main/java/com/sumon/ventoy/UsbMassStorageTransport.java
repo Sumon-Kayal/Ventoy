@@ -15,11 +15,17 @@ public final class UsbMassStorageTransport implements AutoCloseable {
     }
 
     private final BotIo io;
+    private final boolean writesEnabled;
     private int tag;
     private boolean closed;
     private static final int TIMEOUT = 5000;
 
     public UsbMassStorageTransport(UsbManager manager, UsbDevice device) throws IOException {
+        this(manager, device, false);
+    }
+
+    UsbMassStorageTransport(UsbManager manager, UsbDevice device, boolean writesEnabled) throws IOException {
+        this.writesEnabled = writesEnabled;
         UsbInterface iface = UsbDeviceManager.findStorageInterface(device);
         if (iface == null || !manager.hasPermission(device)) throw new IOException("Unsupported or unauthorized device");
         UsbEndpoint in = UsbDeviceManager.findBulkEndpoint(iface, UsbConstants.USB_DIR_IN);
@@ -53,7 +59,12 @@ public final class UsbMassStorageTransport implements AutoCloseable {
     }
 
     UsbMassStorageTransport(BotIo io) {
+        this(io, false);
+    }
+
+    UsbMassStorageTransport(BotIo io, boolean writesEnabled) {
         this.io = java.util.Objects.requireNonNull(io);
+        this.writesEnabled = writesEnabled;
     }
 
     public synchronized byte[] readCommand(byte[] cdb, int length) throws IOException {
@@ -74,18 +85,42 @@ public final class UsbMassStorageTransport implements AutoCloseable {
         }
         if (cdb.length != expectedLength || (opcode == 0x00 ? length != 0 : length == 0))
             throw new IllegalArgumentException("Invalid CDB or transfer length");
+        return execute(cdb, length, null);
+    }
+
+    synchronized void writeCommand(byte[] cdb, byte[] payload) throws IOException {
+        if (closed) throw new IOException("Transport closed");
+        if (!writesEnabled) throw new IOException("Write access disabled");
+        if (cdb == null || payload == null || payload.length == 0 || payload.length > 16384)
+            throw new IllegalArgumentException("Invalid write command");
+        if (!((cdb.length == 10 && (cdb[0] & 255) == 0x2a)
+                || (cdb.length == 16 && (cdb[0] & 255) == 0x8a)))
+            throw new IllegalArgumentException("Unsupported write opcode");
+        execute(cdb.clone(), payload.length, payload.clone());
+    }
+
+    synchronized void synchronizeCache() throws IOException {
+        if (closed) throw new IOException("Transport closed");
+        if (!writesEnabled) throw new IOException("Write access disabled");
+        byte[] cdb = new byte[10];
+        cdb[0] = 0x35;
+        execute(cdb, 0, null);
+    }
+
+    private byte[] execute(byte[] cdb, int length, byte[] payload) throws IOException {
         int current = ++tag;
         ByteBuffer cbw = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN);
         cbw.putInt(0x43425355).putInt(current).putInt(length);
-        cbw.put((byte) (length == 0 ? 0 : 0x80)).put((byte) 0).put((byte) cdb.length).put(cdb);
+        cbw.put((byte) (length == 0 || payload != null ? 0 : 0x80)).put((byte) 0).put((byte) cdb.length).put(cdb);
         try {
             if (io.bulkOut(cbw.array(), 31, TIMEOUT) != 31)
                 throw new IOException("CBW transfer failed");
             byte[] data = new byte[length];
-            int received = length == 0 ? 0 : io.bulkIn(data, length, TIMEOUT);
+            int received = length == 0 ? 0 : payload == null
+                    ? io.bulkIn(data, length, TIMEOUT) : io.bulkOut(payload, length, TIMEOUT);
             boolean dataFailed = received < 0;
             if (dataFailed) {
-                clearHalt(true);
+                clearHalt(payload == null);
                 received = 0;
             }
             byte[] status = new byte[13];
@@ -105,7 +140,9 @@ public final class UsbMassStorageTransport implements AutoCloseable {
             if (code == 1) throw new CommandFailedException();
             if (dataFailed || residue != length - received)
                 throw new IOException("Incomplete data transfer or invalid residue");
-            return java.util.Arrays.copyOf(data, received);
+            if (payload != null && (received != length || residue != 0))
+                throw new IOException("Incomplete write; disk contents may have changed");
+            return payload == null ? java.util.Arrays.copyOf(data, received) : new byte[0];
         } catch (CommandFailedException e) {
             throw e;
         } catch (IOException e) {
