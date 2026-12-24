@@ -190,6 +190,52 @@ public class VentoyDiskImageTest {
         }
     }
 
+    @Test public void exportGenuineImages() throws Exception {
+        String destination = System.getenv("VENTOY_IMAGE_OUTPUT");
+        org.junit.Assume.assumeTrue("Image export not requested", destination != null && !destination.isEmpty());
+        java.nio.file.Path assets = java.nio.file.Paths.get("src/main/assets/ventoy");
+        byte[] boot = Files.readAllBytes(assets.resolve("boot.img"));
+        byte[] core, efi;
+        try (InputStream in = new org.tukaani.xz.XZInputStream(Files.newInputStream(assets.resolve("core.img.xz")), 65536)) {
+            core = in.readNBytes(2047 * 512 + 1);
+        }
+        try (InputStream in = new org.tukaani.xz.XZInputStream(Files.newInputStream(assets.resolve("ventoy.disk.img.xz")), 65536)) {
+            efi = in.readNBytes(32 * 1024 * 1024 + 1);
+        }
+        assertEquals(512, boot.length);
+        assertEquals(2047 * 512, core.length);
+        assertEquals(32 * 1024 * 1024, efi.length);
+        byte[] upcase;
+        try (InputStream in = getClass().getResourceAsStream("/upcase_table.h")) {
+            assertNotNull(in);
+            String header = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.US_ASCII);
+            java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("0x([0-9a-fA-F]{2})")
+                    .matcher(header.substring(header.indexOf("= {") + 3, header.indexOf("};")));
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            while (matcher.find()) bytes.write(Integer.parseInt(matcher.group(1), 16));
+            upcase = bytes.toByteArray();
+        }
+        new ExfatUpcase(upcase);
+        java.nio.file.Path output = java.nio.file.Paths.get(destination);
+        Files.createDirectories(output);
+        for (VentoyDiskLayout.Scheme scheme : VentoyDiskLayout.Scheme.values()) {
+            try (Image image = new Image()) {
+                ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+                VentoyDiskLayout layout = VentoyDiskLayout.plan(scheme, SECTORS, 512, 0);
+                byte[] uuid = new byte[16];
+                new java.security.SecureRandom().nextBytes(uuid);
+                VentoyPartitionInstaller.install(disk, layout, boot, core, uuid, 42,
+                        UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), false, true);
+                ExfatFormatter.format(disk, layout, upcase, "Ventoy", 42, true);
+                VentoyEfiImage.install(disk, layout, new ByteArrayInputStream(efi),
+                        java.security.MessageDigest.getInstance("SHA-256").digest(efi));
+                image.synchronizeCache();
+                Files.copy(image.path.toPath(), output.resolve("ventoy-" + scheme.name().toLowerCase(java.util.Locale.ROOT) + ".img"),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+    }
+
     @Test public void mbrImage() throws IOException { exercise(VentoyDiskLayout.Scheme.MBR); }
     @Test public void gptImage() throws IOException { exercise(VentoyDiskLayout.Scheme.GPT); }
 }
