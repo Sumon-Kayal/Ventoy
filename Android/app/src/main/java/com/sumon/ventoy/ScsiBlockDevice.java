@@ -134,6 +134,34 @@ public final class ScsiBlockDevice {
         }
     }
 
+    // Flush and verify every written block before reporting success.
+    void writeBlocksVerified(long first, int count, byte[] source, int offset) throws IOException {
+        synchronized (commandLock) {
+            writeBlocks(first, count, source, offset);
+            int maxBlocks = 16384 / blockSize;
+            while (count > 0) {
+                int chunk = Math.min(count, maxBlocks);
+                byte[] actual = new byte[chunk * blockSize];
+                try {
+                    readBlocks(first, chunk, actual, 0);
+                } catch (IOException failure) {
+                    throw new IOException("Read-back failed at LBA " + first
+                            + "; disk contents may have changed", failure);
+                }
+                for (int i = 0; i < actual.length; i++) {
+                    if (actual[i] != source[offset + i]) {
+                        throw new IOException("Read-back mismatch at LBA "
+                                + (first + i / blockSize) + ", byte " + (i % blockSize)
+                                + "; disk contents may have changed");
+                    }
+                }
+                first += chunk;
+                count -= chunk;
+                offset += actual.length;
+            }
+        }
+    }
+
     // Internal only: callers must obtain explicit authorization before enabling writes.
     void writeBlocks(long first, int count, byte[] source, int offset) throws IOException {
         if (first < 0 || count < 0 || first > blockCount || count > blockCount - first)
