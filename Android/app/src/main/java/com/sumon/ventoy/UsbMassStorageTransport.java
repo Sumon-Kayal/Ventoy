@@ -17,6 +17,7 @@ public final class UsbMassStorageTransport implements AutoCloseable {
     private final BotIo io;
     private final boolean writesEnabled;
     private final int maxLun;
+    private final int lun;
     private int tag;
     private boolean closed;
     private static final int TIMEOUT = 5000;
@@ -54,6 +55,7 @@ public final class UsbMassStorageTransport implements AutoCloseable {
             throw failure;
         }
         maxLun = reportedMaxLun;
+        lun = 0;
         io = new BotIo() {
             public int bulkOut(byte[] data, int length, int timeout) {
                 return connection.bulkTransfer(out, data, length, timeout);
@@ -82,13 +84,24 @@ public final class UsbMassStorageTransport implements AutoCloseable {
     }
 
     UsbMassStorageTransport(BotIo io, boolean writesEnabled) {
+        this(io, writesEnabled, 0, 0);
+    }
+
+    // Internal test seam; production device selection remains on LUN 0.
+    UsbMassStorageTransport(BotIo io, boolean writesEnabled, int maxLun, int lun) {
+        if (maxLun < 0 || maxLun > 15 || lun < 0 || lun > maxLun)
+            throw new IllegalArgumentException("Invalid logical unit number");
+        if (writesEnabled && lun != 0)
+            throw new IllegalArgumentException("Writes to additional logical units disabled");
         this.io = java.util.Objects.requireNonNull(io);
-        this.maxLun = 0;
+        this.maxLun = maxLun;
+        this.lun = lun;
         this.writesEnabled = writesEnabled;
     }
 
     // Commands remain restricted to LUN 0 until device selection supports LUNs.
     public int getMaxLun() { return maxLun; }
+    public int getLun() { return lun; }
 
     public synchronized byte[] readCommand(byte[] cdb, int length) throws IOException {
         if (closed) throw new IOException("Transport closed");
@@ -134,7 +147,7 @@ public final class UsbMassStorageTransport implements AutoCloseable {
         int current = ++tag;
         ByteBuffer cbw = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN);
         cbw.putInt(0x43425355).putInt(current).putInt(length);
-        cbw.put((byte) (length == 0 || payload != null ? 0 : 0x80)).put((byte) 0).put((byte) cdb.length).put(cdb);
+        cbw.put((byte) (length == 0 || payload != null ? 0 : 0x80)).put((byte) lun).put((byte) cdb.length).put(cdb);
         try {
             if (io.bulkOut(cbw.array(), 31, TIMEOUT) != 31)
                 throw new IOException("CBW transfer failed");
