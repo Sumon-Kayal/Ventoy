@@ -68,4 +68,49 @@ public class ExfatMetadataTest {
         assertThrows(IllegalArgumentException.class, () -> new ExfatUpcase(new byte[1]));
         assertEquals(0x80000002, ExfatUpcase.checksum(new byte[]{1, 2}));
     }
+
+    @Test public void clusterSizeThresholds() {
+        assertEquals(8, ExfatLayout.plan(2048, 524287).sectorsPerCluster);
+        assertEquals(64, ExfatLayout.plan(2048, 524288).sectorsPerCluster);
+        assertEquals(64, ExfatLayout.plan(2048, 67108863).sectorsPerCluster);
+        assertEquals(256, ExfatLayout.plan(2048, 67108864).sectorsPerCluster);
+        assertThrows(IllegalArgumentException.class,
+                () -> ExfatLayout.plan(0, Long.MAX_VALUE));
+    }
+
+    @Test public void bootCodeAndExtendedSignatures() {
+        ExfatLayout p = ExfatLayout.plan(2048, 8192);
+        byte[] boot = ExfatBootRegion.build(p, 5, 123);
+        for (int i = 120; i < 510; i++) assertEquals(0xf4, boot[i] & 255);
+        for (int i = 1; i <= 8; i++)
+            assertEquals(0xaa550000, le(boot).getInt(i * 512 + 508));
+        assertThrows(IllegalArgumentException.class, () -> ExfatBootRegion.build(p, 1, 123));
+        assertThrows(IllegalArgumentException.class,
+                () -> ExfatBootRegion.build(p, p.clusterCount + 2, 123));
+    }
+
+    @Test public void bootChecksumExcludesOnlyMutableFields() {
+        byte[] boot = ExfatBootRegion.build(ExfatLayout.plan(2048, 8192), 5, 123);
+        int expected = ExfatBootRegion.checksum(boot, 0);
+        boot[106] ^= 1;
+        boot[107] ^= 1;
+        boot[112] ^= 1;
+        assertEquals(expected, ExfatBootRegion.checksum(boot, 0));
+        boot[120] ^= 1;
+        assertNotEquals(expected, ExfatBootRegion.checksum(boot, 0));
+    }
+
+    @Test public void metadataChainsTerminateIndependently() {
+        ExfatLayout p = ExfatLayout.plan(2048, 8192);
+        ExfatFat fat = new ExfatFat(p, 5836);
+        assertEquals(2, fat.upcaseClusters);
+        for (long c = fat.bitmapStart; c < fat.rootCluster; c++) {
+            int expected = c + 1 == fat.upcaseStart || c + 1 == fat.rootCluster
+                    ? -1 : (int) (c + 1);
+            assertEquals(expected, le(fat.sector(c / 128)).getInt((int)(c % 128) * 4));
+        }
+        assertEquals(-1, le(fat.sector(0)).getInt((int) fat.rootCluster * 4));
+        assertThrows(IllegalArgumentException.class, () -> fat.sector(-1));
+        assertThrows(IllegalArgumentException.class, () -> new ExfatBitmap(p, fat).sector(-1));
+    }
 }
