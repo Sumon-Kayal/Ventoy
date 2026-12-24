@@ -87,6 +87,62 @@ public final class VentoyDeviceController implements AutoCloseable {
         }
     }
 
+    interface WriteCallback {
+        void onSuccess();
+        void onError(String message);
+    }
+
+    // Internal entry point only. The caller must obtain explicit destructive-write
+    // confirmation for this device and range before invoking it on the main thread.
+    void writeVerified(UsbDevice device, long first, int count, byte[] source,
+                       boolean confirmed, WriteCallback callback) {
+        java.util.Objects.requireNonNull(device);
+        java.util.Objects.requireNonNull(callback);
+        if (!confirmed || closed || busy || !isAttached(device)
+                || !devices.hasPermission(device)) {
+            callback.onError("Write not authorized or device unavailable");
+            return;
+        }
+        if (source == null || first < 0 || count <= 0) {
+            callback.onError("Invalid write request");
+            return;
+        }
+        final byte[] payload = source.clone();
+        busy = true;
+        try {
+            inspection = worker.submit(() -> {
+                String error = null;
+                try {
+                    if (closed || Thread.currentThread().isInterrupted()
+                            || !isAttached(device) || !devices.hasPermission(device))
+                        throw new java.io.IOException("USB device unavailable");
+                    try (UsbMassStorageTransport transport =
+                                 new UsbMassStorageTransport(manager, device, true)) {
+                        ScsiBlockDevice disk = new ScsiBlockDevice(transport);
+                        if ((long) count * disk.getBlockSize() != payload.length)
+                            throw new java.io.IOException("Write payload size mismatch");
+                        disk.writeBlocksVerified(first, count, payload, 0);
+                    }
+                } catch (Exception e) {
+                    error = e.getMessage() == null ? "USB write failed" : e.getMessage();
+                }
+                final String failure = error;
+                main.post(() -> {
+                    if (closed) return;
+                    busy = false;
+                    inspection = null;
+                    if (failure != null) callback.onError(failure);
+                    else if (!isAttached(device) || !devices.hasPermission(device))
+                        callback.onError("USB device disconnected or permission lost after write");
+                    else callback.onSuccess();
+                });
+            });
+        } catch (RuntimeException e) {
+            busy = false;
+            callback.onError("Cannot schedule USB write");
+        }
+    }
+
     private boolean isAttached(UsbDevice device) {
         return device.equals(manager.getDeviceList().get(device.getDeviceName()));
     }
