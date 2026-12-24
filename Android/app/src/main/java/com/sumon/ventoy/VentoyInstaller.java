@@ -15,13 +15,18 @@ final class VentoyInstaller {
             throws IOException {
         if (!confirmed) throw new IOException("Installation not authorized");
         java.util.Objects.requireNonNull(progress);
+        checkCancellation();
         VentoyDiskLayout layout = VentoyDiskLayout.plan(scheme, disk.getBlockCount(),
                 disk.getBlockSize(), reserveMiB);
         progress.stage("Validating assets and filesystem geometry");
+        checkCancellation();
         byte[] boot = assets.boot(bootHash);
+        checkCancellation();
         byte[] core = assets.core(coreHash);
+        checkCancellation();
         byte[] expectedEfi = efiHash.clone();
         byte[] efi = assets.efi(expectedEfi);
+        checkCancellation();
         if ((efi[510] & 255) != 0x55 || (efi[511] & 255) != 0xaa)
             throw new IOException("Invalid EFI boot sector");
         byte[] upcaseBytes = canonicalUpcase.clone();
