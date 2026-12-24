@@ -76,9 +76,9 @@ public class MainActivity extends Activity {
                     pad + insets.getSystemWindowInsetBottom());
             return insets.consumeSystemWindowInsets();
         });
-        text(layout, getString(R.string.screen_title), 26);
+        text(layout, getString(R.string.screen_title), 26).setAccessibilityHeading(true);
         text(layout, getString(R.string.preview_label), 14);
-        text(layout, getString(R.string.usb_storage), 20);
+        text(layout, getString(R.string.usb_storage), 20).setAccessibilityHeading(true);
         refresh = button(layout, getString(R.string.refresh_devices));
         refresh.setOnClickListener(v -> refreshDevices());
         deviceList = new LinearLayout(this);
@@ -92,11 +92,11 @@ public class MainActivity extends Activity {
         progress.setIndeterminate(true);
         progress.setVisibility(View.GONE);
         layout.addView(progress);
-        text(layout, getString(R.string.device_information), 20);
+        text(layout, getString(R.string.device_information), 20).setAccessibilityHeading(true);
         capacity = text(layout, getString(R.string.capacity_unknown), 16);
         partition = text(layout, getString(R.string.partition_unknown), 16);
         ventoy = text(layout, getString(R.string.ventoy_unknown), 16);
-        text(layout, getString(R.string.operations), 20);
+        text(layout, getString(R.string.operations), 20).setAccessibilityHeading(true);
         Button install = button(layout, getString(R.string.install_unavailable));
         install.setEnabled(false);
         Button update = button(layout, getString(R.string.update_unavailable));
