@@ -117,9 +117,15 @@ public class ScsiBlockDeviceTest {
             ScsiBlockDevice.WriteTransport {
         final byte[] disk = new byte[64 * 512];
         boolean flushed, corrupt, failFlush, failWrite, failRead;
-        int writes, reads;
+        boolean senseWrite, senseFlush, failSense;
+        int writes, reads, senseRequests;
         public byte[] readCommand(byte[] cdb, int length) throws IOException {
             if ((cdb[0] & 255) == 0x25) return capacity10(63, 512);
+            if ((cdb[0] & 255) == 0x03) {
+                senseRequests++;
+                if (failSense) throw new IOException("Sense unavailable");
+                return new byte[]{0x72, 7, 0x27, 0};
+            }
             assertEquals(0x28, cdb[0] & 255);
             assertTrue("Verification must follow cache flush", flushed);
             reads++;
@@ -132,11 +138,13 @@ public class ScsiBlockDeviceTest {
         public void writeCommand(byte[] cdb, byte[] payload) throws IOException {
             assertEquals(0x2a, cdb[0] & 255);
             writes++;
+            if (senseWrite) throw new UsbMassStorageTransport.CommandFailedException();
             if (failWrite) throw new IOException("Write failure");
             int offset = ByteBuffer.wrap(cdb).getInt(2) * 512;
             System.arraycopy(payload, 0, disk, offset, payload.length);
         }
         public void synchronizeCache() throws IOException {
+            if (senseFlush) throw new UsbMassStorageTransport.CommandFailedException();
             if (failFlush) throw new IOException("Flush failure");
             flushed = true;
         }
@@ -196,5 +204,38 @@ public class ScsiBlockDeviceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> d.writeBlocksVerified(63, 2, new byte[1024], 0));
         assertEquals(0, f.writes);
+    }
+    @Test public void failedWriteRequestsSenseWithoutRetry() throws IOException {
+        WritableFake f = new WritableFake(); f.senseWrite = true;
+        ScsiBlockDevice d = new ScsiBlockDevice(f, f);
+        IOException e = assertThrows(IOException.class,
+                () -> d.writeBlocksVerified(0, 40, new byte[40 * 512], 0));
+        assertTrue(e.getCause().getMessage().contains("key=07 ASC=27 ASCQ=00"));
+        assertEquals(1, f.senseRequests);
+        assertEquals(1, f.writes);
+        assertFalse(f.flushed);
+        assertEquals(0, f.reads);
+    }
+
+    @Test public void failedFlushRequestsSenseWithoutVerification() throws IOException {
+        WritableFake f = new WritableFake(); f.senseFlush = true;
+        ScsiBlockDevice d = new ScsiBlockDevice(f, f);
+        IOException e = assertThrows(IOException.class,
+                () -> d.writeBlocksVerified(0, 1, new byte[512], 0));
+        assertTrue(e.getCause().getMessage().contains("key=07 ASC=27 ASCQ=00"));
+        assertEquals(1, f.senseRequests);
+        assertEquals(1, f.writes);
+        assertEquals(0, f.reads);
+    }
+
+    @Test public void failedSensePreservesOriginalWriteFailure() throws IOException {
+        WritableFake f = new WritableFake(); f.senseWrite = true; f.failSense = true;
+        ScsiBlockDevice d = new ScsiBlockDevice(f, f);
+        IOException e = assertThrows(IOException.class,
+                () -> d.writeBlocksVerified(0, 1, new byte[512], 0));
+        assertTrue(e.getCause() instanceof UsbMassStorageTransport.CommandFailedException);
+        assertEquals(1, e.getCause().getSuppressed().length);
+        assertEquals("Sense unavailable", e.getCause().getSuppressed()[0].getMessage());
+        assertEquals(1, f.writes);
     }
 }
