@@ -75,6 +75,47 @@ public final class GptPartitionTable {
         return Collections.unmodifiableList(result);
     }
 
+    // Explicit strict verification for callers preparing destructive operations.
+    // Ordinary read-only inspection remains possible with a damaged backup.
+    public static void verifyBackup(ScsiBlockDevice device) throws IOException {
+        read(device);
+        int size = device.getBlockSize();
+        byte[] primary = new byte[size], backup = new byte[size];
+        long lastBlock = device.getBlockCount() - 1;
+        device.readBlocks(1, 1, primary, 0);
+        device.readBlocks(lastBlock, 1, backup, 0);
+        ByteBuffer p = ByteBuffer.wrap(primary).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer b = ByteBuffer.wrap(backup).order(ByteOrder.LITTLE_ENDIAN);
+        int length = b.getInt(12);
+        if (!"EFI PART".equals(new String(backup, 0, 8, StandardCharsets.US_ASCII))
+                || b.getInt(8) != 0x00010000 || b.getInt(20) != 0
+                || length < 92 || length > size)
+            throw new IOException("Invalid backup GPT header");
+        long expected = Integer.toUnsignedLong(b.getInt(16));
+        b.putInt(16, 0);
+        if (crc(backup, length) != expected)
+            throw new IOException("Backup GPT header CRC mismatch");
+        if (b.getLong(24) != lastBlock || b.getLong(32) != 1
+                || b.getLong(40) != p.getLong(40) || b.getLong(48) != p.getLong(48)
+                || b.getLong(56) != p.getLong(56) || b.getLong(64) != p.getLong(64)
+                || b.getInt(80) != p.getInt(80) || b.getInt(84) != p.getInt(84)
+                || b.getInt(88) != p.getInt(88))
+            throw new IOException("Primary and backup GPT headers disagree");
+        long count = Integer.toUnsignedLong(b.getInt(80));
+        long stride = Integer.toUnsignedLong(b.getInt(84));
+        if (stride < 128 || stride > 4096 || count == 0 || count > 16777216L / stride)
+            throw new IOException("Invalid backup GPT array size");
+        int bytes = Math.toIntExact(count * stride);
+        int blocks = (bytes + size - 1) / size;
+        long table = b.getLong(72);
+        if (table <= b.getLong(48) || table >= lastBlock || blocks > lastBlock - table)
+            throw new IOException("Invalid backup GPT array location");
+        byte[] raw = new byte[blocks * size];
+        device.readBlocks(table, blocks, raw, 0);
+        if (crc(raw, bytes) != Integer.toUnsignedLong(b.getInt(88)))
+            throw new IOException("Backup GPT entry CRC mismatch");
+    }
+
     private static long crc(byte[] data, int length) {
         CRC32 crc = new CRC32();
         crc.update(data, 0, length);
