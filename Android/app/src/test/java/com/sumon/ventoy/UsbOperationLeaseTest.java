@@ -48,4 +48,19 @@ public class UsbOperationLeaseTest {
         }
         try (UsbOperationLease next = new UsbOperationLease()) { assertNotNull(next); }
     }
+
+    @Test public void failureReleasesOwnershipForAnotherThread() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            assertThrows(java.io.IOException.class, () -> {
+                try (UsbOperationLease lease = new UsbOperationLease()) {
+                    throw new java.io.IOException("Simulated transport failure");
+                }
+            });
+            Future<Boolean> next = executor.submit(() -> {
+                try (UsbOperationLease lease = new UsbOperationLease()) { return true; }
+            });
+            assertTrue(next.get(5, TimeUnit.SECONDS));
+        } finally { executor.shutdownNow(); }
+    }
 }
