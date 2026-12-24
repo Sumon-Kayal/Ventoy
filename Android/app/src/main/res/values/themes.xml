@@ -2,7 +2,10 @@
 <resources>
     <style name="Theme.Ventoy" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">@color/ic_launcher_background</item>
+        <item name="android:colorBackground">#FAFAFA</item>
         <item name="android:windowBackground">#FAFAFA</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
         <item name="android:statusBarColor">#FAFAFA</item>
         <item name="android:navigationBarColor">#FAFAFA</item>
         <item name="android:windowLightStatusBar">true</item>
