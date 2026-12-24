@@ -20,32 +20,38 @@ def main():
     args = parser.parse_args()
     if bool(args.upcase) != bool(args.upcase_sha256):
         parser.error("Provide both upcase table and trusted SHA-256")
-    with args.archive.open("rb") as stream:
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
-    if actual != args.sha256.lower():
-        parser.error("Release archive SHA-256 mismatch")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", args.sha256):
+        parser.error("Expected a 64-digit release archive SHA-256")
+    if args.upcase_sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", args.upcase_sha256):
+        parser.error("Expected a 64-digit upcase table SHA-256")
     prepared = {}
-    manifest = {"archive_sha256": actual, "assets": {}}
-    with tarfile.open(args.archive, "r:*") as archive:
-        members = archive.getmembers()
-        for suffix, size in SIZES.items():
-            matches = [m for m in members if m.isfile() and m.name.endswith("/" + suffix)]
-            if len(matches) != 1 or matches[0].size > 64 * 1024 * 1024:
-                parser.error("Missing, ambiguous or oversized asset: " + suffix)
-            with archive.extractfile(matches[0]) as stream:
-                raw = stream.read()
-            if suffix.endswith(".xz"):
-                decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=64 * 1024 * 1024)
-                data = decoder.decompress(raw, max_length=size + 1)
-                if not decoder.eof or decoder.unused_data:
-                    parser.error("Invalid XZ stream: " + suffix)
-            else:
-                data = raw
-            if len(data) != size:
-                parser.error("Unexpected decompressed size: " + suffix)
-            name = Path(suffix).name
-            prepared[name] = raw
-            manifest["assets"][name] = {"size": size, "sha256": hashlib.sha256(data).hexdigest()}
+    # Verify and parse through the same open file, avoiding a path-reopen race.
+    with args.archive.open("rb") as source:
+        actual = hashlib.file_digest(source, "sha256").hexdigest()
+        if actual != args.sha256.lower():
+            parser.error("Release archive SHA-256 mismatch")
+        source.seek(0)
+        manifest = {"archive_sha256": actual, "assets": {}}
+        with tarfile.open(fileobj=source, mode="r:*") as archive:
+            members = archive.getmembers()
+            for suffix, size in SIZES.items():
+                matches = [m for m in members if m.isfile() and m.name.endswith("/" + suffix)]
+                if len(matches) != 1 or matches[0].size > 64 * 1024 * 1024:
+                    parser.error("Missing, ambiguous or oversized asset: " + suffix)
+                with archive.extractfile(matches[0]) as stream:
+                    raw = stream.read()
+                if suffix.endswith(".xz"):
+                    decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=64 * 1024 * 1024)
+                    data = decoder.decompress(raw, max_length=size + 1)
+                    if not decoder.eof or decoder.unused_data:
+                        parser.error("Invalid XZ stream: " + suffix)
+                else:
+                    data = raw
+                if len(data) != size:
+                    parser.error("Unexpected decompressed size: " + suffix)
+                name = Path(suffix).name
+                prepared[name] = raw
+                manifest["assets"][name] = {"size": size, "sha256": hashlib.sha256(data).hexdigest()}
     if args.upcase:
         with args.upcase.open("rb") as stream:
             table = stream.read(5837)
