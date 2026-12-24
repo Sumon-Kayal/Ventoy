@@ -10,6 +10,62 @@ import android.widget.TextView;
 public final class OperationProgressDialog {
     private OperationProgressDialog() {}
 
+    /** Live stage reporting; no fabricated byte-level percentage. */
+    static final class Live {
+        private final Activity activity;
+        private final AlertDialog dialog;
+        private final TextView status;
+        private final ProgressBar progress;
+        private boolean finished;
+
+        Live(Activity activity) {
+            this.activity = activity;
+            LinearLayout content = new LinearLayout(activity);
+            content.setOrientation(LinearLayout.VERTICAL);
+            int pad = Math.round(24 * activity.getResources().getDisplayMetrics().density);
+            content.setPadding(pad, pad, pad, pad);
+            status = new TextView(activity);
+            status.setText(R.string.operation_waiting);
+            status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            content.addView(status);
+            progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+            progress.setIndeterminate(true);
+            content.addView(progress);
+            TextView notice = new TextView(activity);
+            notice.setText("Do not disconnect the USB drive while installation is running.");
+            content.addView(notice);
+            dialog = new AlertDialog.Builder(activity)
+                    .setTitle(R.string.install_progress_title)
+                    .setView(content).setCancelable(false)
+                    .setPositiveButton(android.R.string.ok, null).create();
+            dialog.show();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        }
+
+        void stage(String message) {
+            if (!finished && !activity.isDestroyed() && dialog.isShowing())
+                status.setText(message);
+        }
+
+        void finish(boolean success, String message) {
+            if (finished) return;
+            finished = true;
+            if (activity.isDestroyed() || !dialog.isShowing()) return;
+            status.setText(message);
+            progress.setIndeterminate(false);
+            progress.setMax(100);
+            progress.setProgress(success ? 100 : 0);
+            if (!success) progress.setVisibility(android.view.View.GONE);
+            dialog.setCancelable(true);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+        }
+
+        void dismiss() {
+            finished = true;
+            if (dialog.isShowing()) dialog.dismiss();
+        }
+    }
+
     public static void show(Activity activity, boolean update) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         LinearLayout content = new LinearLayout(activity);
