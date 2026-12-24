@@ -192,4 +192,34 @@ public class UsbMassStorageTransportTest {
             assertEquals(List.of("out", "reset", "close"), f.events);
         }
     }
+    @Test public void selectedLogicalUnitIsEncodedInCbw() throws IOException {
+        Fake f = new Fake(); f.status(1, 0, 0);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f, false, 15, 15)) {
+            assertEquals(15, t.getMaxLun());
+            assertEquals(15, t.getLun());
+            t.readCommand(ready(), 0);
+            assertEquals(15, f.cbw[13] & 255);
+            assertEquals(6, f.cbw[14] & 255);
+        }
+    }
+
+    @Test public void invalidLogicalUnitsRejectedBeforeIo() {
+        Fake f = new Fake();
+        assertThrows(IllegalArgumentException.class, () -> new UsbMassStorageTransport(f, false, -1, 0));
+        assertThrows(IllegalArgumentException.class, () -> new UsbMassStorageTransport(f, false, 16, 0));
+        assertThrows(IllegalArgumentException.class, () -> new UsbMassStorageTransport(f, false, 3, -1));
+        assertThrows(IllegalArgumentException.class, () -> new UsbMassStorageTransport(f, false, 3, 4));
+        assertThrows(IllegalArgumentException.class, () -> new UsbMassStorageTransport(f, true, 3, 1));
+        assertTrue(f.events.isEmpty());
+    }
+
+    @Test public void additionalLogicalUnitRejectsWriteCommands() throws IOException {
+        Fake f = new Fake();
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f, false, 3, 2)) {
+            byte[] cdb = new byte[10]; cdb[0] = 0x2a;
+            assertThrows(IOException.class, () -> t.writeCommand(cdb, new byte[512]));
+            assertThrows(IOException.class, t::synchronizeCache);
+            assertTrue(f.events.isEmpty());
+        }
+    }
 }
