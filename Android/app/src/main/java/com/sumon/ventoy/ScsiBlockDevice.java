@@ -10,20 +10,38 @@ public final class ScsiBlockDevice {
         byte[] readCommand(byte[] cdb, int length) throws IOException;
     }
 
+    interface WriteTransport {
+        void writeCommand(byte[] cdb, byte[] payload) throws IOException;
+        void synchronizeCache() throws IOException;
+    }
+
+    private final WriteTransport writer;
     private final ReadTransport transport;
     private final Object commandLock;
     private final long blockCount;
     private final int blockSize;
 
     public ScsiBlockDevice(UsbMassStorageTransport transport) throws IOException {
-        this(java.util.Objects.requireNonNull(transport)::readCommand, transport);
+        this(java.util.Objects.requireNonNull(transport)::readCommand, new WriteTransport() {
+            public void writeCommand(byte[] cdb, byte[] payload) throws IOException {
+                transport.writeCommand(cdb, payload);
+            }
+            public void synchronizeCache() throws IOException {
+                transport.synchronizeCache();
+            }
+        }, transport);
     }
 
     ScsiBlockDevice(ReadTransport transport) throws IOException {
-        this(transport, transport);
+        this(transport, null, transport);
     }
 
-    private ScsiBlockDevice(ReadTransport transport, Object commandLock) throws IOException {
+    ScsiBlockDevice(ReadTransport transport, WriteTransport writer) throws IOException {
+        this(transport, writer, transport);
+    }
+
+    private ScsiBlockDevice(ReadTransport transport, WriteTransport writer, Object commandLock) throws IOException {
+        this.writer = writer;
         this.transport = java.util.Objects.requireNonNull(transport);
         this.commandLock = java.util.Objects.requireNonNull(commandLock);
         byte[] cdb = new byte[10];
@@ -113,6 +131,48 @@ public final class ScsiBlockDevice {
             first += chunk;
             count -= chunk;
             offset += bytes;
+        }
+    }
+
+    // Internal only: callers must obtain explicit authorization before enabling writes.
+    void writeBlocks(long first, int count, byte[] source, int offset) throws IOException {
+        if (first < 0 || count < 0 || first > blockCount || count > blockCount - first)
+            throw new IllegalArgumentException("Block range outside device");
+        if (source == null || offset < 0 || offset > source.length
+                || (long) count * blockSize > source.length - offset)
+            throw new IllegalArgumentException("Source too small");
+        if (writer == null) throw new IOException("Write access unavailable");
+        if (count == 0) return;
+        synchronized (commandLock) {
+            int maxBlocks = 16384 / blockSize;
+            while (count > 0) {
+                int chunk = Math.min(count, maxBlocks);
+                boolean extended = first > 0xffffffffL || chunk - 1L > 0xffffffffL - first;
+                ByteBuffer cdb = ByteBuffer.allocate(extended ? 16 : 10).order(ByteOrder.BIG_ENDIAN);
+                if (extended) {
+                    cdb.put((byte) 0x8a).put((byte) 0).putLong(first)
+                            .putInt(chunk).put((byte) 0).put((byte) 0);
+                } else {
+                    cdb.put((byte) 0x2a).put((byte) 0).putInt((int) first)
+                            .put((byte) 0).putShort((short) chunk).put((byte) 0);
+                }
+                int bytes = chunk * blockSize;
+                byte[] payload = java.util.Arrays.copyOfRange(source, offset, offset + bytes);
+                try {
+                    writer.writeCommand(cdb.array(), payload);
+                } catch (IOException failure) {
+                    throw new IOException("Write failed at LBA " + first
+                            + "; disk contents may have changed", failure);
+                }
+                first += chunk;
+                count -= chunk;
+                offset += bytes;
+            }
+            try {
+                writer.synchronizeCache();
+            } catch (IOException failure) {
+                throw new IOException("Cache synchronization failed; write durability unknown", failure);
+            }
         }
     }
 }
