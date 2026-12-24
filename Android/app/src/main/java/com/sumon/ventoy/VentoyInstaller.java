@@ -48,7 +48,7 @@ final class VentoyInstaller {
             VentoyEfiImage.install(disk, layout, efi, expectedEfi);
             progress.stage("Publishing partition and boot metadata");
             VentoyPartitionInstaller.install(disk, layout, boot, core, ventoyUuid,
-                    signature, diskGuid, dataGuid, efiGuid, efiSystemType, true);
+                    signature, diskGuid, dataGuid, efiGuid, efiSystemType, true, false);
             progress.stage("Verifying boot metadata");
             verifyRegion(disk, 0, expectedBoot);
             if (scheme == VentoyDiskLayout.Scheme.GPT) {
