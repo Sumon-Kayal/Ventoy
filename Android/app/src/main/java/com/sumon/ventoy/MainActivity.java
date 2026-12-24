@@ -3,9 +3,9 @@ package com.sumon.ventoy;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.os.Bundle;
+import android.content.Context;
 import android.hardware.usb.UsbDevice;
 import android.view.View;
-import android.view.WindowInsets;
 import android.widget.*;
 import android.text.format.Formatter;
 import java.util.List;
@@ -13,6 +13,9 @@ import java.util.Locale;
 
 public class MainActivity extends Activity {
     private VentoyDeviceController controller;
+    private UsbConnectionMonitor monitor;
+    private long inspectedCapacity;
+    private boolean topologyChanged;
     private LinearLayout deviceList;
     private TextView status, selection, capacity, partition, ventoy;
     private Button refresh, inspectButton;
@@ -41,9 +44,17 @@ public class MainActivity extends Activity {
         return view;
     }
 
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(SettingsDialog.themedContext(base));
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         controller = new VentoyDeviceController(this);
+        monitor = new UsbConnectionMonitor(this, () -> {
+            topologyChanged = true;
+            if (!inspecting) refreshDevices();
+        });
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout layout = new LinearLayout(this);
@@ -84,6 +95,17 @@ public class MainActivity extends Activity {
         Button update = button(layout, getString(R.string.update_unavailable));
         update.setEnabled(false);
         text(layout, getString(R.string.operations_disabled), 14);
+        button(layout, getString(R.string.install_options_title)).setOnClickListener(v -> InstallOptionsDialog.show(this));
+        button(layout, getString(R.string.confirm_install_title)).setOnClickListener(v -> {
+            if (!inspecting && selected != null && inspectedCapacity > 0)
+                InstallConfirmationDialog.show(this, selected, inspectedCapacity);
+            else status.setText(getString(R.string.ready_to_inspect));
+        });
+        button(layout, getString(R.string.install_progress_title)).setOnClickListener(v -> OperationProgressDialog.show(this, false));
+        button(layout, getString(R.string.update_progress_title)).setOnClickListener(v -> OperationProgressDialog.show(this, true));
+        button(layout, getString(R.string.settings)).setOnClickListener(v -> {
+            if (!inspecting) SettingsDialog.show(this);
+        });
         status = text(layout, getString(R.string.connect_usb), 16);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         button(layout, getString(R.string.about)).setOnClickListener(v -> new AlertDialog.Builder(this)
@@ -93,12 +115,24 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        monitor.start();
+    }
+
+    @Override protected void onStop() {
+        monitor.close();
+        topologyChanged = true;
+        super.onStop();
+    }
+
     @Override protected void onResume() {
         super.onResume();
         if (!inspecting) refreshDevices();
     }
 
     private void clearDetails() {
+        inspectedCapacity = 0;
         capacity.setText(getString(R.string.capacity_unknown));
         partition.setText(getString(R.string.partition_unknown));
         ventoy.setText(getString(R.string.ventoy_unknown));
@@ -112,7 +146,8 @@ public class MainActivity extends Activity {
     private void refreshDevices() {
         if (inspecting || destroyed) return;
         List<UsbDevice> devices = controller.listDevices();
-        UsbDevice previous = selected;
+        UsbDevice previous = topologyChanged ? null : selected;
+        topologyChanged = false;
         selected = null;
         deviceList.removeAllViews();
         RadioGroup group = new RadioGroup(this);
@@ -157,6 +192,7 @@ public class MainActivity extends Activity {
         controller.inspect(device, new VentoyDeviceController.Callback() {
             @Override public void onSuccess(VentoyDeviceInspector.Result result) {
                 if (destroyed) return;
+                inspectedCapacity = result.capacityBytes;
                 capacity.setText(getString(R.string.capacity_value, Formatter.formatFileSize(MainActivity.this, result.capacityBytes)));
                 partition.setText(getString(R.string.partition_value, result.partitionStyle));
                 ventoy.setText(getString(R.string.ventoy_value, result.status));
@@ -180,6 +216,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        if (monitor != null) monitor.close();
         if (controller != null) controller.close();
         super.onDestroy();
     }
