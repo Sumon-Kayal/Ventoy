@@ -101,3 +101,58 @@ jobs:
           path: Android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 3
+
+  boot-observation:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.ventoy_version != '' && inputs.ventoy_sha256 != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [mbr, gpt]
+        firmware: [bios, uefi]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: Ventoy-Android-disk-images
+          path: images
+      - name: Verify images
+        working-directory: images
+        run: sha256sum -c SHA256SUMS
+      - name: Install emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf xvfb
+      - name: Observe boot and capture screen
+        env:
+          SCHEME: ${{ matrix.scheme }}
+          FIRMWARE: ${{ matrix.firmware }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p observation
+          cp images/ventoy-"$SCHEME".img observation/disk.img
+          args=(-machine q35,accel=tcg -m 1024 -nic none -snapshot -display none
+                -drive file=observation/disk.img,format=raw,if=none,id=stick
+                -device qemu-xhci -device usb-storage,drive=stick,bootindex=1
+                -monitor stdio -no-reboot)
+          if [[ "$FIRMWARE" == uefi ]]; then
+            cp /usr/share/OVMF/OVMF_VARS_4M.fd observation/vars.fd
+            args+=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
+                   -drive if=pflash,format=raw,file=observation/vars.fd)
+          fi
+          { sleep 45; printf 'screendump observation/screen.ppm\nquit\n'; } |
+            timeout 75 qemu-system-x86_64 "${args[@]}" > observation/qemu.log 2>&1
+          test -s observation/screen.ppm
+          echo "Screenshot captured; Ventoy menu must be verified visually." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload boot observation
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: boot-${{ matrix.scheme }}-${{ matrix.firmware }}
+          path: |
+            observation/screen.ppm
+            observation/qemu.log
+          retention-days: 3
