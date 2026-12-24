@@ -20,7 +20,9 @@ public final class VentoyDeviceController implements AutoCloseable {
     private final UsbPermissionManager permissions;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private boolean closed, busy;
+    private volatile boolean closed;
+    private boolean busy;
+    private java.util.concurrent.Future<?> inspection;
 
     public VentoyDeviceController(Context context) {
         manager = context.getSystemService(UsbManager.class);
@@ -40,28 +42,41 @@ public final class VentoyDeviceController implements AutoCloseable {
             callback.onError("Controller unavailable or busy");
             return;
         }
+        if (!isAttached(device)) {
+            callback.onError("USB device disconnected");
+            return;
+        }
         busy = true;
         try {
             permissions.request(device, (selected, granted) -> {
                 if (closed) return;
                 if (!granted) {
                     busy = false;
-                    callback.onError("USB permission denied");
+                    callback.onError(isAttached(selected) ? "USB permission denied or timed out" : "USB device disconnected");
                     return;
                 }
-                worker.execute(() -> {
-                    try (UsbMassStorageTransport transport = new UsbMassStorageTransport(manager, selected)) {
-                        VentoyDeviceInspector.Result result = VentoyDeviceInspector.inspect(new ScsiBlockDevice(transport));
+                inspection = worker.submit(() -> {
+                    try {
+                        if (closed || Thread.currentThread().isInterrupted()) return;
+                        if (!devices.hasPermission(selected)) throw new java.io.IOException("USB device disconnected or permission lost");
+                        VentoyDeviceInspector.Result result;
+                        try (UsbMassStorageTransport transport = new UsbMassStorageTransport(manager, selected)) {
+                            result = VentoyDeviceInspector.inspect(new ScsiBlockDevice(transport));
+                        }
                         main.post(() -> {
                             if (closed) return;
                             busy = false;
-                            callback.onSuccess(result);
+                            inspection = null;
+                            if (!devices.hasPermission(selected)) callback.onError("USB device disconnected or permission lost");
+                            else callback.onSuccess(result);
                         });
                     } catch (Exception e) {
                         main.post(() -> {
                             if (closed) return;
                             busy = false;
-                            callback.onError(e.getMessage() == null ? "USB inspection failed" : e.getMessage());
+                            inspection = null;
+                            callback.onError(!isAttached(selected) ? "USB device disconnected"
+                                    : e.getMessage() == null ? "USB inspection failed" : e.getMessage());
                         });
                     }
                 });
@@ -72,11 +87,21 @@ public final class VentoyDeviceController implements AutoCloseable {
         }
     }
 
+    private boolean isAttached(UsbDevice device) {
+        return device.equals(manager.getDeviceList().get(device.getDeviceName()));
+    }
+
     @Override
     public void close() {
         if (closed) return;
         closed = true;
-        permissions.close();
-        worker.shutdownNow();
+        try {
+            permissions.close();
+        } finally {
+            if (inspection != null) inspection.cancel(true);
+            inspection = null;
+            busy = false;
+            worker.shutdownNow();
+        }
     }
 }
