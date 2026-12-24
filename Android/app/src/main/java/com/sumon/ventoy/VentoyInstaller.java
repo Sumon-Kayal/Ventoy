@@ -62,7 +62,7 @@ final class VentoyInstaller {
         }
         progress.stage("Installation writes verified");
     }
-    private static void verifyRegion(ScsiBlockDevice disk, long first, byte[] expected)
+    static void verifyRegion(ScsiBlockDevice disk, long first, byte[] expected)
             throws IOException {
         for (int offset = 0; offset < expected.length;) {
             if (Thread.currentThread().isInterrupted()) throw new IOException("Verification cancelled");
