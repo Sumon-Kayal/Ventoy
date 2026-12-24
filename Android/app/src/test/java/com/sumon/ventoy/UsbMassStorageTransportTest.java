@@ -14,7 +14,7 @@ public class UsbMassStorageTransportTest {
         final ArrayDeque<byte[]> replies = new ArrayDeque<>();
         final List<String> events = new ArrayList<>();
         byte[] cbw;
-        boolean failOut, failReset, disconnected;
+        boolean failOut, failReset, disconnected, disconnectOnIn;
         public int bulkOut(byte[] data, int length, int timeout) {
             events.add("out");
             cbw = data.clone();
@@ -22,6 +22,7 @@ public class UsbMassStorageTransportTest {
         }
         public int bulkIn(byte[] data, int length, int timeout) {
             events.add("in");
+            if (disconnectOnIn) disconnected = true;
             if (disconnected) return -1;
             byte[] reply = replies.remove();
             if (reply.length == 0) return -1;
@@ -147,6 +148,20 @@ public class UsbMassStorageTransportTest {
             t.readCommand(ready(), 0);
             f.disconnected = true;
             assertThrows(IOException.class, () -> t.readCommand(inquiry(), 4));
+            assertTrue(f.events.contains("close"));
+            int events = f.events.size();
+            assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals(events, f.events.size());
+        }
+        assertEquals(1, java.util.Collections.frequency(f.events, "close"));
+    }
+
+    @Test public void disconnectDuringDataReceptionClosesTransport() throws IOException {
+        Fake f = new Fake();
+        f.disconnectOnIn = true;
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            assertThrows(IOException.class, () -> t.readCommand(inquiry(), 4));
+            assertTrue(f.events.contains("in"));
             assertTrue(f.events.contains("close"));
             int events = f.events.size();
             assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
