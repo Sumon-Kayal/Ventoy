@@ -18,7 +18,7 @@ public class MainActivity extends Activity {
     private boolean topologyChanged;
     private LinearLayout deviceList;
     private TextView status, selection, capacity, partition, ventoy;
-    private Button refresh, inspectButton;
+    private Button refresh, inspectButton, installOptions, confirmationPreview;
     private ProgressBar progress;
     private UsbDevice selected;
     private boolean inspecting, destroyed;
@@ -102,7 +102,9 @@ public class MainActivity extends Activity {
         Button update = button(layout, getString(R.string.update_unavailable));
         update.setEnabled(false);
         text(layout, getString(R.string.operations_disabled), 14);
-        button(layout, getString(R.string.install_options_title)).setOnClickListener(v -> {
+        installOptions = button(layout, getString(R.string.install_options_title));
+        installOptions.setEnabled(false);
+        installOptions.setOnClickListener(v -> {
             if (inspecting || selected == null || inspectedCapacity <= 0 || topologyChanged) {
                 status.setText(getString(R.string.ready_to_inspect));
                 return;
@@ -123,8 +125,10 @@ public class MainActivity extends Activity {
                         });
             });
         });
-        button(layout, getString(R.string.confirm_install_title)).setOnClickListener(v -> {
-            if (!inspecting && selected != null && inspectedCapacity > 0)
+        confirmationPreview = button(layout, getString(R.string.confirm_install_title));
+        confirmationPreview.setEnabled(false);
+        confirmationPreview.setOnClickListener(v -> {
+            if (!inspecting && !topologyChanged && selected != null && inspectedCapacity > 0)
                 InstallConfirmationDialog.show(this, selected, inspectedCapacity);
             else status.setText(getString(R.string.ready_to_inspect));
         });
@@ -150,6 +154,7 @@ public class MainActivity extends Activity {
     @Override protected void onStop() {
         monitor.close();
         topologyChanged = true;
+        updatePreviewControls();
         super.onStop();
     }
 
@@ -160,9 +165,17 @@ public class MainActivity extends Activity {
 
     private void clearDetails() {
         inspectedCapacity = 0;
+        updatePreviewControls();
         capacity.setText(getString(R.string.capacity_unknown));
         partition.setText(getString(R.string.partition_unknown));
         ventoy.setText(getString(R.string.ventoy_unknown));
+    }
+
+    private void updatePreviewControls() {
+        boolean ready = !destroyed && !inspecting && !topologyChanged
+                && selected != null && inspectedCapacity > 0;
+        installOptions.setEnabled(ready);
+        confirmationPreview.setEnabled(ready);
     }
 
     private String label(UsbDevice device) {
@@ -204,11 +217,13 @@ public class MainActivity extends Activity {
             status.setText(devices.isEmpty() ? getString(R.string.connect_compatible_usb) : getString(R.string.select_device));
         }
         inspectButton.setEnabled(selected != null);
+        updatePreviewControls();
     }
 
     private void inspect(UsbDevice device) {
         if (inspecting || destroyed) return;
         inspecting = true;
+        updatePreviewControls();
         refresh.setEnabled(false);
         inspectButton.setEnabled(false);
         RadioGroup group = (RadioGroup) deviceList.getChildAt(0);
@@ -257,6 +272,7 @@ public class MainActivity extends Activity {
             return;
         }
         inspecting = true;
+        updatePreviewControls();
         refresh.setEnabled(false);
         inspectButton.setEnabled(false);
         RadioGroup group = (RadioGroup) deviceList.getChildAt(0);
