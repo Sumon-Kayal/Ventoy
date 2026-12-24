@@ -18,7 +18,22 @@ public final class VentoyDeviceController implements AutoCloseable {
     private final UsbManager manager;
     private final UsbDeviceManager devices;
     private final UsbPermissionManager permissions;
+    // Serialize transport ownership across controller instances, including recreation.
+    private static final java.util.concurrent.locks.ReentrantLock USB_OPERATION =
+            new java.util.concurrent.locks.ReentrantLock();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+
+    private static final class OperationLease implements AutoCloseable {
+        OperationLease() throws java.io.IOException {
+            try {
+                USB_OPERATION.lockInterruptibly();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new java.io.IOException("USB operation cancelled while waiting for previous transport", e);
+            }
+        }
+        @Override public void close() { USB_OPERATION.unlock(); }
+    }
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean closed;
     private boolean busy;
@@ -63,7 +78,8 @@ public final class VentoyDeviceController implements AutoCloseable {
                         if (closed || Thread.currentThread().isInterrupted()) return;
                         if (!devices.hasPermission(selected)) throw new java.io.IOException("USB device disconnected or permission lost");
                         VentoyDeviceInspector.Result result;
-                        try (UsbMassStorageTransport transport = new UsbMassStorageTransport(manager, selected)) {
+                        try (OperationLease lease = new OperationLease();
+                             UsbMassStorageTransport transport = new UsbMassStorageTransport(manager, selected)) {
                             result = VentoyDeviceInspector.inspect(new ScsiBlockDevice(transport));
                         }
                         main.post(() -> {
@@ -119,7 +135,8 @@ public final class VentoyDeviceController implements AutoCloseable {
                     if (closed || Thread.currentThread().isInterrupted()
                             || !isAttached(device) || !devices.hasPermission(device))
                         throw new java.io.IOException("USB device unavailable");
-                    try (UsbMassStorageTransport transport =
+                    try (OperationLease lease = new OperationLease();
+                         UsbMassStorageTransport transport =
                                  new UsbMassStorageTransport(manager, device, true)) {
                         ScsiBlockDevice disk = new ScsiBlockDevice(transport);
                         if ((long) count * disk.getBlockSize() != payload.length)
@@ -178,7 +195,8 @@ public final class VentoyDeviceController implements AutoCloseable {
                     if (closed || cancelInstall || Thread.currentThread().isInterrupted()
                             || !isAttached(device) || !devices.hasPermission(device))
                         throw new java.io.IOException("USB device unavailable");
-                    try (UsbMassStorageTransport transport =
+                    try (OperationLease lease = new OperationLease();
+                         UsbMassStorageTransport transport =
                                  new UsbMassStorageTransport(manager, device, true)) {
                         ScsiBlockDevice disk = new ScsiBlockDevice(transport);
                         if (disk.getBlockSize() != 512 || confirmedCapacityBytes % 512 != 0
