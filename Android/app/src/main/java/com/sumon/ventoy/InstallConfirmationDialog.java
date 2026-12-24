@@ -31,6 +31,9 @@ public final class InstallConfirmationDialog {
         TextView warning = new TextView(activity);
         warning.setText(R.string.confirm_install_warning);
         content.addView(warning);
+        TextView status = new TextView(activity);
+        status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        content.addView(status);
         TextView details = new TextView(activity);
         details.setText(activity.getString(R.string.confirm_device_details,
                 device.getDeviceName(), device.getVendorId(), device.getProductId(),
@@ -44,12 +47,12 @@ public final class InstallConfirmationDialog {
         content.addView(acknowledge);
         TextView preview = new TextView(activity);
         preview.setText(R.string.confirm_preview);
-        if (callback == null) content.addView(preview);
+        content.addView(preview);
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle(R.string.confirm_install_title)
                 .setView(content)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(callback == null ? activity.getString(R.string.install_action_unavailable) : "Erase and install", null)
+                .setPositiveButton(callback == null ? activity.getString(R.string.install_action_unavailable) : "Confirm preview", null)
                 .create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
@@ -62,7 +65,7 @@ public final class InstallConfirmationDialog {
             if (manager == null || !device.equals(manager.getDeviceList().get(device.getDeviceName()))
                     || !manager.hasPermission(device)) {
                 acknowledge.setChecked(false);
-                warning.setText("USB device disconnected or permission lost. Reinspect before installing.");
+                status.setText("USB device disconnected or permission lost. Reinspect before continuing.");
                 return;
             }
             dialog.dismiss();
