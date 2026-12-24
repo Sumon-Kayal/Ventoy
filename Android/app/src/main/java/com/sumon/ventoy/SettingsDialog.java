@@ -36,8 +36,10 @@ public final class SettingsDialog {
         int selected = "light".equals(current) ? 1 : "dark".equals(current) ? 2 : 0;
         int[] pending = {selected};
         new AlertDialog.Builder(activity)
-                .setTitle("Appearance")
-                .setSingleChoiceItems(new String[]{"Follow system", "Light", "Dark"},
+                .setTitle(R.string.appearance)
+                .setSingleChoiceItems(new String[]{activity.getString(R.string.theme_system),
+                        activity.getString(R.string.theme_light),
+                        activity.getString(R.string.theme_dark)},
                         selected, (dialog, which) -> pending[0] = which)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
