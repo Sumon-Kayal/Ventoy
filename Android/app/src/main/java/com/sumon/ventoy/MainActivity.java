@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         if (getPreferences(MODE_PRIVATE).getBoolean("installation_pending", false)) {
             new AlertDialog.Builder(this)
                     .setTitle(R.string.install_progress_title)
-                    .setMessage("A previous installation did not report completion. The USB disk may be partially modified. Inspect it before reuse.")
+                    .setMessage(R.string.previous_install_incomplete)
                     .setPositiveButton(android.R.string.ok, null).show();
         }
         monitor = new UsbConnectionMonitor(this, () -> {
@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
                                     || confirmedBytes != inspectedCapacity) return;
                             new AlertDialog.Builder(this)
                                     .setTitle(R.string.install_options_title)
-                                    .setMessage("Configuration reviewed. Installation remains disabled pending asset and safety validation. No data was written.")
+                                    .setMessage(R.string.configuration_reviewed)
                                     .setPositiveButton(android.R.string.ok, null).show();
                         });
             });
@@ -268,7 +268,7 @@ public class MainActivity extends Activity {
             manifest = VentoyAssetManifest.load(getAssets());
             upcase = assets.upcase(manifest.upcaseHash());
         } catch (Exception e) {
-            status.setText("Installation assets unavailable: " + e.getMessage());
+            status.setText(getString(R.string.install_assets_unavailable, e.getMessage()));
             return;
         }
         inspecting = true;
@@ -279,7 +279,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < group.getChildCount(); i++) group.getChildAt(i).setEnabled(false);
         if (!getPreferences(MODE_PRIVATE).edit().putBoolean("installation_pending", true).commit()) {
             finishInspection();
-            status.setText("Cannot record installation safety state");
+            status.setText(R.string.install_safety_state_error);
             return;
         }
         liveInstallation = new OperationProgressDialog.Live(this, controller::cancelInstallation);
@@ -290,7 +290,7 @@ public class MainActivity extends Activity {
                         if (!destroyed && liveInstallation != null) liveInstallation.stage(stage);
                     }
                     @Override public void onSuccess() {
-                        complete(true, "Installation writes verified. Bootability not tested.");
+                        complete(true, getString(R.string.install_writes_verified));
                     }
                     @Override public void onError(String message) {
                         complete(false, message);
