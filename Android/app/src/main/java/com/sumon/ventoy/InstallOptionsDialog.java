@@ -14,7 +14,13 @@ import android.widget.ScrollView;
 public final class InstallOptionsDialog {
     private InstallOptionsDialog() {}
 
+    interface Callback { void onSelected(VentoyDiskLayout.Scheme scheme, long reserveMiB); }
+
     public static void show(Activity activity) {
+        show(activity, 0, null);
+    }
+
+    static void show(Activity activity, long capacityBytes, Callback callback) {
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
         int padding = Math.round(24 * activity.getResources().getDisplayMetrics().density);
@@ -41,15 +47,36 @@ public final class InstallOptionsDialog {
         secureBoot.setText(R.string.secure_boot_support);
         secureBoot.setChecked(true);
         content.addView(secureBoot);
+        secureBoot.setEnabled(false);
+        TextView reserveLabel = new TextView(activity);
+        reserveLabel.setText("Reserved space (MiB)");
+        content.addView(reserveLabel);
+        android.widget.EditText reserve = new android.widget.EditText(activity);
+        reserve.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        reserve.setText("0");
+        content.addView(reserve);
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(content);
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle(R.string.install_options_title)
                 .setView(scroll)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.install_action_unavailable, null)
+                .setPositiveButton(callback == null ? activity.getString(R.string.install_action_unavailable) : "Review installation", null)
                 .create();
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(callback != null && capacityBytes > 0);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (callback == null || capacityBytes <= 0) return;
+            try {
+                long reserved = Long.parseLong(reserve.getText().toString());
+                VentoyDiskLayout.Scheme scheme = styles.getCheckedRadioButtonId() == gpt.getId()
+                        ? VentoyDiskLayout.Scheme.GPT : VentoyDiskLayout.Scheme.MBR;
+                VentoyDiskLayout.plan(scheme, capacityBytes / 512, 512, reserved);
+                dialog.dismiss();
+                callback.onSelected(scheme, reserved);
+            } catch (IllegalArgumentException e) {
+                reserve.setError("Invalid reservation or partition layout");
+            }
+        });
     }
 }
