@@ -54,12 +54,12 @@ final class VentoyEfiImage {
             throw new IOException("EFI installation cancelled before writing");
         // Bound each verified write so cancellation stops subsequent batches.
         int batchSectors = 128;
-        for (int sector = 0; sector < layout.efiSectors; ) {
+        for (long sector = 0; sector < layout.efiSectors; ) {
             if (Thread.currentThread().isInterrupted())
                 throw new IOException("EFI installation cancelled; disk contents may have changed");
             int count = (int) Math.min(batchSectors, layout.efiSectors - sector);
             disk.writeBlocksVerified(layout.efiStart + sector, count, payload,
-                    sector * VentoyDiskLayout.SECTOR_SIZE);
+                    Math.toIntExact(sector * VentoyDiskLayout.SECTOR_SIZE));
             sector += count;
         }
         if (Thread.currentThread().isInterrupted())
