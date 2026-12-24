@@ -27,6 +27,12 @@ final class VentoyAssets {
         return load("ventoy/ventoy.disk.img.xz", 32 * 1024 * 1024, true, hash);
     }
 
+    byte[] upcase(byte[] hash) throws IOException {
+        byte[] table = load("ventoy/upcase.bin", 5836, false, hash);
+        new ExfatUpcase(table);
+        return table;
+    }
+
     private byte[] load(String path, int size, boolean compressed, byte[] hash)
             throws IOException {
         if (hash == null || hash.length != 32)
