@@ -203,6 +203,8 @@ public final class VentoyDeviceController implements AutoCloseable {
                     installing = false;
                     inspection = null;
                     if (failure != null) callback.onError(failure);
+                    else if (cancelInstall)
+                        callback.onError("Cancellation requested; installation may have completed. Inspect disk before reuse.");
                     else if (!isAttached(device) || !devices.hasPermission(device))
                         callback.onError("USB disconnected after installation");
                     else callback.onSuccess();
