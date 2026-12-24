@@ -18,12 +18,22 @@ public final class InstallConfirmationDialog {
     }
 
     public static void show(Activity activity, UsbDevice device, long capacityBytes) {
-        show(activity, device, capacityBytes, VentoyDiskLayout.Scheme.MBR, 0, null);
+        show(activity, device, capacityBytes, capacityBytes / 512 > 0x100000000L
+                ? VentoyDiskLayout.Scheme.GPT : VentoyDiskLayout.Scheme.MBR, 0, null);
     }
 
     static void show(Activity activity, UsbDevice device, long capacityBytes,
                      VentoyDiskLayout.Scheme scheme, long reserveMiB, Callback callback) {
-        if (device == null || capacityBytes <= 0 || activity.isFinishing()) return;
+        if (device == null || capacityBytes <= 0 || activity.isFinishing()
+                || activity.isDestroyed()) return;
+        try {
+            VentoyDiskLayout.plan(scheme, capacityBytes / 512, 512, reserveMiB);
+        } catch (IllegalArgumentException e) {
+            new AlertDialog.Builder(activity).setTitle(R.string.confirm_install_title)
+                    .setMessage("Invalid installation layout. Reinspect the device and review options.")
+                    .setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
         int padding = Math.round(24 * activity.getResources().getDisplayMetrics().density);
@@ -48,18 +58,22 @@ public final class InstallConfirmationDialog {
         TextView preview = new TextView(activity);
         preview.setText(R.string.confirm_preview);
         content.addView(preview);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        scroll.addView(content);
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle(R.string.confirm_install_title)
-                .setView(content)
+                .setView(scroll)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(callback == null ? activity.getString(R.string.install_action_unavailable) : "Confirm preview", null)
                 .create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        acknowledge.setEnabled(callback != null);
         acknowledge.setOnCheckedChangeListener((button, checked) ->
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(checked && callback != null));
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (callback == null || !acknowledge.isChecked() || activity.isFinishing()) return;
+            if (callback == null || !acknowledge.isChecked() || activity.isFinishing()
+                    || activity.isDestroyed()) return;
             android.hardware.usb.UsbManager manager =
                     activity.getSystemService(android.hardware.usb.UsbManager.class);
             if (manager == null || !device.equals(manager.getDeviceList().get(device.getDeviceName()))
