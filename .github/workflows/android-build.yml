@@ -75,6 +75,25 @@ jobs:
       - name: Build and test
         working-directory: Android
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
+      - name: Generate genuine Ventoy disk images
+        if: github.event_name == 'workflow_dispatch' && inputs.ventoy_version != '' && inputs.ventoy_sha256 != ''
+        working-directory: Android
+        env:
+          VENTOY_IMAGE_OUTPUT: ${{ github.workspace }}/Android/ventoy-images
+        run: |
+          gradle --no-daemon testDebugUnitTest --tests '*VentoyDiskImageTest.exportGenuineImages'
+          test -s ventoy-images/ventoy-mbr.img
+          test -s ventoy-images/ventoy-gpt.img
+          cd ventoy-images
+          sha256sum ventoy-mbr.img ventoy-gpt.img > SHA256SUMS
+      - name: Upload Ventoy disk images
+        if: github.event_name == 'workflow_dispatch' && inputs.ventoy_version != '' && inputs.ventoy_sha256 != ''
+        uses: actions/upload-artifact@v5
+        with:
+          name: Ventoy-Android-disk-images
+          path: Android/ventoy-images/
+          if-no-files-found: error
+          retention-days: 3
       - name: Upload debug APK
         uses: actions/upload-artifact@v5
         with:
