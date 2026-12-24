@@ -29,6 +29,17 @@ final class VentoyEfiImage {
             offset += n;
         }
         if (image.read() != -1) throw new IOException("Oversized EFI image");
+        install(disk, layout, payload, expected);
+    }
+
+    // Caller owns the payload and must not mutate it during installation.
+    static void install(ScsiBlockDevice disk, VentoyDiskLayout layout,
+                        byte[] payload, byte[] expected) throws IOException {
+        if (expected == null || expected.length != 32 || payload == null
+                || payload.length != layout.efiSectors * VentoyDiskLayout.SECTOR_SIZE
+                || disk.getBlockSize() != VentoyDiskLayout.SECTOR_SIZE
+                || disk.getBlockCount() != layout.diskSectors)
+            throw new IOException("Invalid EFI image or device geometry");
         try {
             if (!MessageDigest.isEqual(expected, MessageDigest.getInstance("SHA-256").digest(payload)))
                 throw new IOException("EFI image checksum mismatch");
