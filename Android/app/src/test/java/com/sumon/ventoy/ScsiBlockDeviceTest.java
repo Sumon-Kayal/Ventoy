@@ -112,4 +112,89 @@ public class ScsiBlockDeviceTest {
         assertTrue(e.getMessage().contains("key=05 ASC=21 ASCQ=00"));
         assertEquals(0x03, f.commands.get(2)[0] & 255);
     }
+
+    private static final class WritableFake implements ScsiBlockDevice.ReadTransport,
+            ScsiBlockDevice.WriteTransport {
+        final byte[] disk = new byte[64 * 512];
+        boolean flushed, corrupt, failFlush, failWrite, failRead;
+        int writes, reads;
+        public byte[] readCommand(byte[] cdb, int length) throws IOException {
+            if ((cdb[0] & 255) == 0x25) return capacity10(63, 512);
+            assertEquals(0x28, cdb[0] & 255);
+            assertTrue("Verification must follow cache flush", flushed);
+            reads++;
+            if (failRead) throw new IOException("Read failure");
+            int offset = ByteBuffer.wrap(cdb).getInt(2) * 512;
+            byte[] data = java.util.Arrays.copyOfRange(disk, offset, offset + length);
+            if (corrupt) data[0] ^= 1;
+            return data;
+        }
+        public void writeCommand(byte[] cdb, byte[] payload) throws IOException {
+            assertEquals(0x2a, cdb[0] & 255);
+            writes++;
+            if (failWrite) throw new IOException("Write failure");
+            int offset = ByteBuffer.wrap(cdb).getInt(2) * 512;
+            System.arraycopy(payload, 0, disk, offset, payload.length);
+        }
+        public void synchronizeCache() throws IOException {
+            if (failFlush) throw new IOException("Flush failure");
+            flushed = true;
+        }
+    }
+
+    @Test public void verifiedWriteChunksAndOffset() throws IOException {
+        WritableFake f = new WritableFake();
+        ScsiBlockDevice d = new ScsiBlockDevice(f, f);
+        byte[] source = new byte[40 * 512 + 2];
+        new java.util.Random(42).nextBytes(source);
+        d.writeBlocksVerified(3, 40, source, 1);
+        assertEquals(2, f.writes);
+        assertEquals(2, f.reads);
+        assertArrayEquals(java.util.Arrays.copyOfRange(source, 1, source.length - 1),
+                java.util.Arrays.copyOfRange(f.disk, 3 * 512, 43 * 512));
+    }
+
+    @Test public void verifiedWriteRejectsMismatch() throws IOException {
+        WritableFake f = new WritableFake();
+        f.corrupt = true;
+        ScsiBlockDevice d = new ScsiBlockDevice(f, f);
+        IOException e = assertThrows(IOException.class,
+                () -> d.writeBlocksVerified(3, 1, new byte[512], 0));
+        assertTrue(e.getMessage().contains("LBA 3, byte 0"));
+    }
+
+    @Test public void verifiedWriteStopsOnFlushFailure() throws IOException {
+        WritableFake f = new WritableFake();
+        f.failFlush = true;
+        ScsiBlockDevice d = new ScsiBlockDevice(f, f);
+        assertThrows(IOException.class, () -> d.writeBlocksVerified(0, 1, new byte[512], 0));
+        assertEquals(0, f.reads);
+    }
+
+    @Test public void verifiedWriteStopsOnWriteFailure() throws IOException {
+        WritableFake f = new WritableFake();
+        f.failWrite = true;
+        ScsiBlockDevice d = new ScsiBlockDevice(f, f);
+        assertThrows(IOException.class, () -> d.writeBlocksVerified(0, 40, new byte[40 * 512], 0));
+        assertEquals(1, f.writes);
+        assertFalse(f.flushed);
+        assertEquals(0, f.reads);
+    }
+
+    @Test public void verifiedWriteReportsReadFailure() throws IOException {
+        WritableFake f = new WritableFake();
+        f.failRead = true;
+        ScsiBlockDevice d = new ScsiBlockDevice(f, f);
+        IOException e = assertThrows(IOException.class,
+                () -> d.writeBlocksVerified(2, 1, new byte[512], 0));
+        assertTrue(e.getMessage().contains("Read-back failed at LBA 2"));
+    }
+
+    @Test public void verifiedWriteRejectsInvalidRangeBeforeWriting() throws IOException {
+        WritableFake f = new WritableFake();
+        ScsiBlockDevice d = new ScsiBlockDevice(f, f);
+        assertThrows(IllegalArgumentException.class,
+                () -> d.writeBlocksVerified(63, 2, new byte[1024], 0));
+        assertEquals(0, f.writes);
+    }
 }
