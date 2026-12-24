@@ -46,7 +46,13 @@ public class UsbOperationLeaseTest {
                 assertNull(failure.get());
             } finally { waiter.interrupt(); }
         }
-        try (UsbOperationLease next = new UsbOperationLease()) { assertNotNull(next); }
+        ExecutorService recovery = Executors.newSingleThreadExecutor();
+        try {
+            Future<Boolean> next = recovery.submit(() -> {
+                try (UsbOperationLease lease = new UsbOperationLease()) { return true; }
+            });
+            assertTrue(next.get(5, TimeUnit.SECONDS));
+        } finally { recovery.shutdownNow(); }
     }
 
     @Test public void failureReleasesOwnershipForAnotherThread() throws Exception {
