@@ -132,4 +132,34 @@ public class VentoyDeviceControllerTest {
             assertEquals(2, errors.size());
         }
     }
+
+    @Test public void transportInitializationFailureAllowsRetry() throws Exception {
+        android.app.Application app = RuntimeEnvironment.getApplication();
+        android.hardware.usb.UsbDevice device =
+                org.robolectric.util.ReflectionHelpers.newInstance(android.hardware.usb.UsbDevice.class);
+        org.robolectric.util.ReflectionHelpers.setField(device, "mName", "/dev/bus/usb/001/004");
+        org.robolectric.util.ReflectionHelpers.setField(device, "mConfigurations",
+                new android.hardware.usb.UsbConfiguration[0]);
+        android.hardware.usb.UsbManager manager =
+                app.getSystemService(android.hardware.usb.UsbManager.class);
+        org.robolectric.Shadows.shadowOf(manager).addOrUpdateUsbDevice(device, true);
+        java.util.List<String> errors = new java.util.ArrayList<>();
+        VentoyDeviceController.Callback callback = new VentoyDeviceController.Callback() {
+            public void onSuccess(VentoyDeviceInspector.Result result) { fail("Unexpected success"); }
+            public void onError(String message) { errors.add(message); }
+        };
+        try (VentoyDeviceController controller = new VentoyDeviceController(app)) {
+            for (int i = 0; i < 2; i++) {
+                controller.inspect(device, callback);
+                java.util.concurrent.Future<?> task =
+                        org.robolectric.util.ReflectionHelpers.getField(controller, "inspection");
+                assertNotNull("Inspection should be scheduled", task);
+                task.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertEquals(i + 1, errors.size());
+                assertNotEquals("Controller unavailable or busy", errors.get(i));
+                assertNull(org.robolectric.util.ReflectionHelpers.getField(controller, "inspection"));
+            }
+        }
+    }
 }
