@@ -52,6 +52,12 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         controller = new VentoyDeviceController(this);
+        if (getPreferences(MODE_PRIVATE).getBoolean("installation_pending", false)) {
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.install_progress_title)
+                    .setMessage("A previous installation did not report completion. The USB disk may be partially modified. Inspect it before reuse.")
+                    .setPositiveButton(android.R.string.ok, null).show();
+        }
         monitor = new UsbConnectionMonitor(this, () -> {
             topologyChanged = true;
             if (!inspecting) refreshDevices();
@@ -255,6 +261,11 @@ public class MainActivity extends Activity {
         inspectButton.setEnabled(false);
         RadioGroup group = (RadioGroup) deviceList.getChildAt(0);
         for (int i = 0; i < group.getChildCount(); i++) group.getChildAt(i).setEnabled(false);
+        if (!getPreferences(MODE_PRIVATE).edit().putBoolean("installation_pending", true).commit()) {
+            finishInspection();
+            status.setText("Cannot record installation safety state");
+            return;
+        }
         liveInstallation = new OperationProgressDialog.Live(this);
         controller.install(device, bytes, scheme, reserve, assets, manifest.bootHash(),
                 manifest.coreHash(), manifest.efiHash(), upcase, false, true,
@@ -270,6 +281,7 @@ public class MainActivity extends Activity {
                     }
                     private void complete(boolean success, String message) {
                         if (destroyed) return;
+                        if (success) getPreferences(MODE_PRIVATE).edit().remove("installation_pending").apply();
                         if (liveInstallation != null) liveInstallation.finish(success, message);
                         clearDetails();
                         finishInspection();
