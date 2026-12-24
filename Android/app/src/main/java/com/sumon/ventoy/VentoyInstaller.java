@@ -1,0 +1,60 @@
+package com.sumon.ventoy;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.security.SecureRandom;
+import java.util.UUID;
+
+/** Installation coordinator. Caller must hold exclusive access to the authorized USB device. */
+final class VentoyInstaller {
+    interface Progress { void stage(String stage); }
+
+    static void install(ScsiBlockDevice disk, VentoyDiskLayout.Scheme scheme,
+                        long reserveMiB, VentoyAssets assets, byte[] bootHash,
+                        byte[] coreHash, byte[] efiHash, byte[] canonicalUpcase,
+                        boolean efiSystemType, boolean confirmed, Progress progress)
+            throws IOException {
+        if (!confirmed) throw new IOException("Installation not authorized");
+        java.util.Objects.requireNonNull(progress);
+        VentoyDiskLayout layout = VentoyDiskLayout.plan(scheme, disk.getBlockCount(),
+                disk.getBlockSize(), reserveMiB);
+        progress.stage("Validating assets and filesystem geometry");
+        byte[] boot = assets.boot(bootHash);
+        byte[] core = assets.core(coreHash);
+        byte[] expectedEfi = efiHash.clone();
+        byte[] efi = assets.efi(expectedEfi);
+        if ((efi[510] & 255) != 0x55 || (efi[511] & 255) != 0xaa)
+            throw new IOException("Invalid EFI boot sector");
+        byte[] upcaseBytes = canonicalUpcase.clone();
+        ExfatUpcase upcase = new ExfatUpcase(upcaseBytes);
+        ExfatLayout exfat = ExfatLayout.plan(layout.dataStart, layout.dataSectors);
+        ExfatFat fat = new ExfatFat(exfat, upcase.length());
+        new ExfatBitmap(exfat, fat);
+        new ExfatRootDirectory(exfat, fat, upcase, "Ventoy");
+        SecureRandom random = new SecureRandom();
+        byte[] ventoyUuid = new byte[16];
+        random.nextBytes(ventoyUuid);
+        int signature = random.nextInt();
+        UUID diskGuid = UUID.randomUUID(), dataGuid = UUID.randomUUID(), efiGuid = UUID.randomUUID();
+        byte[] expectedBoot = VentoyBootRegion.build(layout, boot, core, ventoyUuid,
+                signature, diskGuid, dataGuid, efiGuid, efiSystemType);
+        if (Thread.currentThread().isInterrupted()) throw new IOException("Installation cancelled");
+        try {
+            progress.stage("Installing partition and boot metadata");
+            VentoyPartitionInstaller.install(disk, layout, boot, core, ventoyUuid,
+                    signature, diskGuid, dataGuid, efiGuid, efiSystemType, true);
+            progress.stage("Formatting Ventoy data partition");
+            ExfatFormatter.format(disk, layout, upcaseBytes, "Ventoy", random.nextInt(), true);
+            progress.stage("Installing VTOYEFI");
+            VentoyEfiImage.install(disk, layout, new ByteArrayInputStream(efi), expectedEfi);
+            progress.stage("Verifying boot metadata");
+            byte[] actual = new byte[512];
+            disk.readBlocks(0, 1, actual, 0);
+            if (!java.util.Arrays.equals(actual, java.util.Arrays.copyOf(expectedBoot, 512)))
+                throw new IOException("Final boot sector verification failed");
+        } catch (IOException | RuntimeException e) {
+            throw new IOException("Installation failed; USB disk may be partially modified", e);
+        }
+        progress.stage("Installation writes verified");
+    }
+}
