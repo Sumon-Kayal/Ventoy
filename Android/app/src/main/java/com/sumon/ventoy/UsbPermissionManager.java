@@ -20,13 +20,22 @@ public final class UsbPermissionManager implements AutoCloseable {
     private UsbDevice pending;
     private Callback callback;
     private boolean closed;
+    private PendingIntent pendingIntent;
+    private String pendingToken;
+    private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable timeout = () -> { if (pending != null) finish(false); };
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context ctx, Intent intent) {
-            if (!action.equals(intent.getAction()) || pending == null) return;
-            UsbDevice device = pending;
-            finish(manager.hasPermission(device));
+            if (closed || pending == null) return;
+            if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) {
+                if (!isAttached(pending)) finish(false);
+                return;
+            }
+            if (!action.equals(intent.getAction())
+                    || !java.util.Objects.equals(pendingToken, intent.getStringExtra("request_token"))) return;
+            finish(isAttached(pending) && manager.hasPermission(pending));
         }
     };
 
@@ -36,6 +45,7 @@ public final class UsbPermissionManager implements AutoCloseable {
         if (manager == null) throw new IllegalStateException("USB host unavailable");
         action = this.context.getPackageName() + ".USB_PERMISSION." + java.util.UUID.randomUUID();
         IntentFilter filter = new IntentFilter(action);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         if (Build.VERSION.SDK_INT >= 33) {
             this.context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
@@ -48,30 +58,47 @@ public final class UsbPermissionManager implements AutoCloseable {
         if (closed || pending != null) throw new IllegalStateException("Permission manager unavailable");
         java.util.Objects.requireNonNull(device);
         java.util.Objects.requireNonNull(callback);
+        if (!isAttached(device)) {
+            callback.onResult(device, false);
+            return;
+        }
         if (manager.hasPermission(device)) {
             callback.onResult(device, true);
             return;
         }
         pending = device;
         this.callback = callback;
-        Intent intent = new Intent(action).setPackage(context.getPackageName());
-        PendingIntent result = PendingIntent.getBroadcast(context, 0, intent,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+        pendingToken = java.util.UUID.randomUUID().toString();
+        Intent intent = new Intent(action).setPackage(context.getPackageName())
+                .putExtra("request_token", pendingToken);
         try {
-            manager.requestPermission(device, result);
+            pendingIntent = PendingIntent.getBroadcast(context, 0, intent,
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+            handler.postDelayed(timeout, 120000L);
+            manager.requestPermission(device, pendingIntent);
         } catch (RuntimeException e) {
-            result.cancel();
-            pending = null;
-            this.callback = null;
+            clearRequest();
             throw e;
         }
+    }
+
+    private boolean isAttached(UsbDevice device) {
+        return device.equals(manager.getDeviceList().get(device.getDeviceName()));
+    }
+
+    private void clearRequest() {
+        handler.removeCallbacks(timeout);
+        if (pendingIntent != null) pendingIntent.cancel();
+        pendingIntent = null;
+        pendingToken = null;
+        pending = null;
+        callback = null;
     }
 
     private void finish(boolean granted) {
         UsbDevice device = pending;
         Callback result = callback;
-        pending = null;
-        callback = null;
+        clearRequest();
         if (result != null) result.onResult(device, granted);
     }
 
@@ -79,8 +106,7 @@ public final class UsbPermissionManager implements AutoCloseable {
     public void close() {
         if (closed) return;
         closed = true;
+        clearRequest();
         context.unregisterReceiver(receiver);
-        pending = null;
-        callback = null;
     }
 }
