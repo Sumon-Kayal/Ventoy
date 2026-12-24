@@ -26,6 +26,8 @@ public final class GptPartitionTable {
         if (!"EFI PART".equals(new String(header, 0, 8, StandardCharsets.US_ASCII)))
             throw new IOException("Invalid GPT signature");
         ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
+        if (h.getInt(8) != 0x00010000 || h.getInt(20) != 0)
+            throw new IOException("Unsupported GPT revision or nonzero reserved field");
         int headerSize = h.getInt(12);
         if (headerSize < 92 || headerSize > size) throw new IOException("Invalid GPT header size");
         long expected = Integer.toUnsignedLong(h.getInt(16));
@@ -46,6 +48,8 @@ public final class GptPartitionTable {
         int bytes = Math.multiplyExact(entryCount, entryStride);
         int blocks = (bytes + size - 1) / size;
         if (blocks > first - table) throw new IOException("GPT table overlaps usable area");
+        if (blocks > backup - last - 1)
+            throw new IOException("Insufficient space for backup GPT partition array");
         byte[] raw = new byte[blocks * size];
         device.readBlocks(table, blocks, raw, 0);
         if (crc(raw, bytes) != Integer.toUnsignedLong(h.getInt(88)))
