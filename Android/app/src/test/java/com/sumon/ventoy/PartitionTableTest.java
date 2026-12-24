@@ -100,4 +100,41 @@ public class PartitionTableTest {
         disk.entry(0, 0xee, 1, 999);
         assertThrows(IOException.class, disk::inspect);
     }
+
+    @Test public void overlappingPrimaryPartitionsRejected() {
+        Disk disk = new Disk(1000);
+        disk.entry(0, 7, 100, 300);
+        disk.entry(3, 0xef, 399, 100);
+        assertThrows(IOException.class, disk::inspect);
+        disk.entry(3, 0xef, 150, 20);
+        assertThrows(IOException.class, disk::inspect);
+        disk.entry(3, 0xef, 50, 100);
+        assertThrows(IOException.class, disk::inspect);
+    }
+
+    @Test public void adjacentPrimaryPartitionsAccepted() throws IOException {
+        Disk disk = new Disk(1000);
+        disk.entry(0, 7, 400, 600);
+        disk.entry(3, 0xef, 1, 399);
+        assertEquals(2, disk.inspect().entries.size());
+    }
+
+    @Test public void inconsistentEmptyEntriesRejected() {
+        Disk disk = new Disk(1000);
+        disk.entry(0, 0, 1, 10);
+        assertThrows(IOException.class, disk::inspect);
+        disk.entry(0, 7, 1, 0);
+        assertThrows(IOException.class, disk::inspect);
+        disk.entry(0, 0, 1, 0);
+        assertThrows(IOException.class, disk::inspect);
+    }
+
+    @Test public void hybridProtectiveMbrAcceptedAsGptCandidate() throws IOException {
+        Disk disk = new Disk(1000);
+        disk.entry(0, 0xee, 1, 999);
+        disk.entry(1, 7, 100, 200);
+        byte[] signature = "EFI PART".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        System.arraycopy(signature, 0, disk.header, 0, signature.length);
+        assertEquals(PartitionTable.Kind.GPT_CANDIDATE, disk.inspect().kind);
+    }
 }
