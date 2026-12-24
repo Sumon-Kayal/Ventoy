@@ -18,7 +18,7 @@ public final class OperationProgressDialog {
         content.setPadding(padding, padding, padding, padding);
 
         TextView status = new TextView(activity);
-        status.setText("Waiting for operation engine");
+        status.setText(R.string.operation_waiting);
         content.addView(status);
 
         ProgressBar progress = new ProgressBar(activity, null,
@@ -31,15 +31,15 @@ public final class OperationProgressDialog {
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView percentage = new TextView(activity);
-        percentage.setText("0%");
+        percentage.setText(activity.getString(R.string.operation_percent, 0));
         content.addView(percentage);
 
         TextView notice = new TextView(activity);
-        notice.setText("Preview only. No operation has started. No data is being written.");
+        notice.setText(R.string.operation_preview);
         content.addView(notice);
 
         new AlertDialog.Builder(activity)
-                .setTitle(update ? "Update progress" : "Installation progress")
+                .setTitle(update ? R.string.update_progress_title : R.string.install_progress_title)
                 .setView(content)
                 .setPositiveButton(android.R.string.ok, null)
                 .show();
