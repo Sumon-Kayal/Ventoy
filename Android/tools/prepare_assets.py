@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import lzma
+import re
 from pathlib import Path
 import tarfile
 
@@ -48,18 +49,20 @@ def main():
     if args.upcase:
         with args.upcase.open("rb") as stream:
             table = stream.read(5837)
-        digest = hashlib.sha256(table).hexdigest()
-        checksum = 0
-        for byte in table:
-            checksum = (((checksum >> 1) | ((checksum & 1) << 31)) + byte) & 0xffffffff
-        if len(table) != 5836 or checksum != 0xe619d30d or digest != args.upcase_sha256.lower():
-            parser.error("Invalid canonical exFAT upcase table")
-        prepared["upcase.bin"] = table
-        manifest["assets"]["upcase.bin"] = {"size": len(table), "sha256": digest}
+    else:
+        header = (Path(__file__).resolve().parents[1] / "app/src/test/resources/upcase_table.h").read_text()
+        body = header.split("= {", 1)[1].split("};", 1)[0]
+        table = bytes(int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{2})\b", body))
+    digest = hashlib.sha256(table).hexdigest()
+    checksum = 0
+    for byte in table:
+        checksum = (((checksum >> 1) | ((checksum & 1) << 31)) + byte) & 0xffffffff
+    if len(table) != 5836 or checksum != 0xe619d30d or (args.upcase and digest != args.upcase_sha256.lower()):
+        parser.error("Invalid canonical exFAT upcase table")
+    prepared["upcase.bin"] = table
+    manifest["assets"]["upcase.bin"] = {"size": len(table), "sha256": digest}
     destination = Path(__file__).resolve().parents[1] / "app/src/main/assets/ventoy"
     destination.mkdir(parents=True, exist_ok=True)
-    if not args.upcase:
-        (destination / "upcase.bin").unlink(missing_ok=True)
     for name, raw in prepared.items():
         (destination / name).write_bytes(raw)
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
