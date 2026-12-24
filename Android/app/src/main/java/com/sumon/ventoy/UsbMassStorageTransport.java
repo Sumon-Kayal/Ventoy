@@ -6,25 +6,54 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 public final class UsbMassStorageTransport implements AutoCloseable {
-    private final UsbDeviceConnection connection;
-    private final UsbInterface iface;
-    private final UsbEndpoint in, out;
+    interface BotIo extends AutoCloseable {
+        int bulkOut(byte[] data, int length, int timeout);
+        int bulkIn(byte[] data, int length, int timeout);
+        int reset(int timeout);
+        int clearHalt(boolean input, int timeout);
+        @Override void close();
+    }
+
+    private final BotIo io;
     private int tag;
     private boolean closed;
     private static final int TIMEOUT = 5000;
 
     public UsbMassStorageTransport(UsbManager manager, UsbDevice device) throws IOException {
-        iface = UsbDeviceManager.findStorageInterface(device);
+        UsbInterface iface = UsbDeviceManager.findStorageInterface(device);
         if (iface == null || !manager.hasPermission(device)) throw new IOException("Unsupported or unauthorized device");
-        in = UsbDeviceManager.findBulkEndpoint(iface, UsbConstants.USB_DIR_IN);
-        out = UsbDeviceManager.findBulkEndpoint(iface, UsbConstants.USB_DIR_OUT);
+        UsbEndpoint in = UsbDeviceManager.findBulkEndpoint(iface, UsbConstants.USB_DIR_IN);
+        UsbEndpoint out = UsbDeviceManager.findBulkEndpoint(iface, UsbConstants.USB_DIR_OUT);
         if (in == null || out == null) throw new IOException("Missing bulk endpoints");
-        connection = manager.openDevice(device);
+        UsbDeviceConnection connection = manager.openDevice(device);
         if (connection == null) throw new IOException("Cannot open USB device");
         if (!connection.claimInterface(iface, false)) {
             connection.close();
             throw new IOException("USB interface is busy");
         }
+        io = new BotIo() {
+            public int bulkOut(byte[] data, int length, int timeout) {
+                return connection.bulkTransfer(out, data, length, timeout);
+            }
+            public int bulkIn(byte[] data, int length, int timeout) {
+                return connection.bulkTransfer(in, data, length, timeout);
+            }
+            public int reset(int timeout) {
+                return connection.controlTransfer(0x21, 0xff, 0, iface.getId(), null, 0, timeout);
+            }
+            public int clearHalt(boolean input, int timeout) {
+                return connection.controlTransfer(0x02, 0x01, 0,
+                        (input ? in : out).getAddress(), null, 0, timeout);
+            }
+            public void close() {
+                try { connection.releaseInterface(iface); }
+                finally { connection.close(); }
+            }
+        };
+    }
+
+    UsbMassStorageTransport(BotIo io) {
+        this.io = java.util.Objects.requireNonNull(io);
     }
 
     public synchronized byte[] readCommand(byte[] cdb, int length) throws IOException {
@@ -50,20 +79,20 @@ public final class UsbMassStorageTransport implements AutoCloseable {
         cbw.putInt(0x43425355).putInt(current).putInt(length);
         cbw.put((byte) (length == 0 ? 0 : 0x80)).put((byte) 0).put((byte) cdb.length).put(cdb);
         try {
-            if (connection.bulkTransfer(out, cbw.array(), 31, TIMEOUT) != 31)
+            if (io.bulkOut(cbw.array(), 31, TIMEOUT) != 31)
                 throw new IOException("CBW transfer failed");
             byte[] data = new byte[length];
-            int received = length == 0 ? 0 : connection.bulkTransfer(in, data, length, TIMEOUT);
+            int received = length == 0 ? 0 : io.bulkIn(data, length, TIMEOUT);
             boolean dataFailed = received < 0;
             if (dataFailed) {
-                clearHalt(in);
+                clearHalt(true);
                 received = 0;
             }
             byte[] status = new byte[13];
-            int statusLength = connection.bulkTransfer(in, status, 13, TIMEOUT);
+            int statusLength = io.bulkIn(status, 13, TIMEOUT);
             if (statusLength < 0) {
-                clearHalt(in);
-                statusLength = connection.bulkTransfer(in, status, 13, TIMEOUT);
+                clearHalt(true);
+                statusLength = io.bulkIn(status, 13, TIMEOUT);
             }
             if (statusLength != 13) throw new IOException("CSW transfer failed");
             ByteBuffer csw = ByteBuffer.wrap(status).order(ByteOrder.LITTLE_ENDIAN);
@@ -90,25 +119,22 @@ public final class UsbMassStorageTransport implements AutoCloseable {
         public CommandFailedException() { super("SCSI command failed; REQUEST SENSE required"); }
     }
 
-    private void clearHalt(UsbEndpoint endpoint) throws IOException {
-        if (connection.controlTransfer(0x02, 0x01, 0, endpoint.getAddress(),
-                null, 0, TIMEOUT) != 0)
+    private void clearHalt(boolean input) throws IOException {
+        if (io.clearHalt(input, TIMEOUT) != 0)
             throw new IOException("Cannot clear endpoint halt");
     }
 
     private void resetRecovery() throws IOException {
-        if (connection.controlTransfer(0x21, 0xff, 0, iface.getId(),
-                null, 0, TIMEOUT) != 0)
+        if (io.reset(TIMEOUT) != 0)
             throw new IOException("BOT reset failed");
-        clearHalt(in);
-        clearHalt(out);
+        clearHalt(true);
+        clearHalt(false);
     }
 
     @Override
     public synchronized void close() {
         if (closed) return;
         closed = true;
-        try { connection.releaseInterface(iface); }
-        finally { connection.close(); }
+        io.close();
     }
 }
