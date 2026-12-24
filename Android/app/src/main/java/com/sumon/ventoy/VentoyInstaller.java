@@ -39,13 +39,16 @@ final class VentoyInstaller {
                 signature, diskGuid, dataGuid, efiGuid, efiSystemType);
         if (Thread.currentThread().isInterrupted()) throw new IOException("Installation cancelled");
         try {
-            progress.stage("Installing partition and boot metadata");
-            VentoyPartitionInstaller.install(disk, layout, boot, core, ventoyUuid,
-                    signature, diskGuid, dataGuid, efiGuid, efiSystemType, true);
+            progress.stage("Invalidating previous partition table");
+            disk.writeBlocksVerified(0, 1, new byte[512], 0);
+            disk.writeBlocksVerified(layout.diskSectors - 33, 33, new byte[33 * 512], 0);
             progress.stage("Formatting Ventoy data partition");
             ExfatFormatter.format(disk, layout, upcaseBytes, "Ventoy", random.nextInt(), true);
             progress.stage("Installing VTOYEFI");
             VentoyEfiImage.install(disk, layout, efi, expectedEfi);
+            progress.stage("Publishing partition and boot metadata");
+            VentoyPartitionInstaller.install(disk, layout, boot, core, ventoyUuid,
+                    signature, diskGuid, dataGuid, efiGuid, efiSystemType, true);
             progress.stage("Verifying boot metadata");
             verifyRegion(disk, 0, expectedBoot);
             if (scheme == VentoyDiskLayout.Scheme.GPT) {
