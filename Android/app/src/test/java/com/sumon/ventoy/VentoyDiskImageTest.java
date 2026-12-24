@@ -66,6 +66,35 @@ public class VentoyDiskImageTest {
             }
         }
     }
+    @Test public void exfatRejectsInvalidInputsWithoutWrites() throws IOException {
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            VentoyDiskLayout layout = VentoyDiskLayout.plan(VentoyDiskLayout.Scheme.MBR, SECTORS, 512, 0);
+            assertThrows(IOException.class, () -> ExfatFormatter.format(disk, layout,
+                    new byte[5836], "Ventoy", 42, false));
+            assertThrows(IllegalArgumentException.class, () -> ExfatFormatter.format(disk, layout,
+                    new byte[5836], "Ventoy", 42, true));
+            assertEquals(0, image.writes);
+        }
+    }
+
+    @Test public void exfatBootRegionsOnImage() throws IOException {
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            VentoyDiskLayout partition = VentoyDiskLayout.plan(VentoyDiskLayout.Scheme.MBR, SECTORS, 512, 0);
+            ExfatLayout layout = ExfatLayout.plan(partition.dataStart, partition.dataSectors);
+            ExfatFat fat = new ExfatFat(layout, 5836);
+            byte[] boot = ExfatBootRegion.build(layout, fat.rootCluster, 42);
+            disk.writeBlocksVerified(partition.dataStart, 24, boot, 0);
+            byte[] actual = new byte[24 * 512];
+            disk.readBlocks(partition.dataStart, 24, actual, 0);
+            assertArrayEquals(boot, actual);
+            assertEquals("EXFAT   ", new String(actual, 3, 8, java.nio.charset.StandardCharsets.US_ASCII));
+            assertArrayEquals(java.util.Arrays.copyOfRange(actual, 0, 12 * 512),
+                    java.util.Arrays.copyOfRange(actual, 12 * 512, 24 * 512));
+        }
+    }
+
     @Test public void mbrImage() throws IOException { exercise(VentoyDiskLayout.Scheme.MBR); }
     @Test public void gptImage() throws IOException { exercise(VentoyDiskLayout.Scheme.GPT); }
 }
