@@ -64,7 +64,7 @@ public final class VentoyDeviceController implements AutoCloseable {
                         if (!devices.hasPermission(selected)) throw new java.io.IOException("USB device disconnected or permission lost");
                         VentoyDeviceInspector.Result result;
                         try (UsbOperationLease lease = new UsbOperationLease();
-                             UsbMassStorageTransport transport = new UsbMassStorageTransport(manager, selected)) {
+                             UsbMassStorageTransport transport = openAvailableTransport(selected, false)) {
                             result = VentoyDeviceInspector.inspect(new ScsiBlockDevice(transport));
                         }
                         main.post(() -> {
@@ -122,7 +122,7 @@ public final class VentoyDeviceController implements AutoCloseable {
                         throw new java.io.IOException("USB device unavailable");
                     try (UsbOperationLease lease = new UsbOperationLease();
                          UsbMassStorageTransport transport =
-                                 new UsbMassStorageTransport(manager, device, true)) {
+                                 openAvailableTransport(device, true)) {
                         ScsiBlockDevice disk = new ScsiBlockDevice(transport);
                         if ((long) count * disk.getBlockSize() != payload.length)
                             throw new java.io.IOException("Write payload size mismatch");
@@ -217,6 +217,14 @@ public final class VentoyDeviceController implements AutoCloseable {
             installing = false;
             callback.onError("Cannot schedule installation");
         }
+    }
+
+    private UsbMassStorageTransport openAvailableTransport(UsbDevice device, boolean writable)
+            throws java.io.IOException {
+        if (closed || Thread.currentThread().isInterrupted()
+                || !isAttached(device) || !devices.hasPermission(device))
+            throw new java.io.IOException("USB operation cancelled or device unavailable");
+        return new UsbMassStorageTransport(manager, device, writable);
     }
 
     private UsbMassStorageTransport openInstallTransport(UsbDevice device) throws java.io.IOException {
