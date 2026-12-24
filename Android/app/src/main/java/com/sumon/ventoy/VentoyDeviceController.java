@@ -143,6 +143,63 @@ public final class VentoyDeviceController implements AutoCloseable {
         }
     }
 
+    interface InstallCallback extends WriteCallback {
+        void onProgress(String stage);
+    }
+
+    // Main-thread entry point. Permission and explicit device confirmation are required.
+    void install(UsbDevice device, VentoyDiskLayout.Scheme scheme, long reserveMiB,
+                 VentoyAssets assets, byte[] bootHash, byte[] coreHash, byte[] efiHash,
+                 byte[] upcase, boolean efiSystemType, boolean confirmed,
+                 InstallCallback callback) {
+        java.util.Objects.requireNonNull(callback);
+        if (!confirmed || closed || busy || device == null || !isAttached(device)
+                || !devices.hasPermission(device)) {
+            callback.onError("Installation not authorized or device unavailable");
+            return;
+        }
+        if (assets == null || scheme == null || bootHash == null || coreHash == null
+                || efiHash == null || upcase == null) {
+            callback.onError("Missing installation assets");
+            return;
+        }
+        byte[] b = bootHash.clone(), c = coreHash.clone(), e = efiHash.clone(), u = upcase.clone();
+        busy = true;
+        try {
+            inspection = worker.submit(() -> {
+                String error = null;
+                try {
+                    if (closed || Thread.currentThread().isInterrupted()
+                            || !isAttached(device) || !devices.hasPermission(device))
+                        throw new java.io.IOException("USB device unavailable");
+                    try (UsbMassStorageTransport transport =
+                                 new UsbMassStorageTransport(manager, device, true)) {
+                        VentoyInstaller.install(new ScsiBlockDevice(transport), scheme,
+                                reserveMiB, assets, b, c, e, u, efiSystemType, true,
+                                stage -> main.post(() -> {
+                                    if (!closed) callback.onProgress(stage);
+                                }));
+                    }
+                } catch (Exception ex) {
+                    error = ex.getMessage() == null ? "Installation failed" : ex.getMessage();
+                }
+                final String failure = error;
+                main.post(() -> {
+                    if (closed) return;
+                    busy = false;
+                    inspection = null;
+                    if (failure != null) callback.onError(failure);
+                    else if (!isAttached(device) || !devices.hasPermission(device))
+                        callback.onError("USB disconnected after installation");
+                    else callback.onSuccess();
+                });
+            });
+        } catch (RuntimeException ex) {
+            busy = false;
+            callback.onError("Cannot schedule installation");
+        }
+    }
+
     private boolean isAttached(UsbDevice device) {
         return device.equals(manager.getDeviceList().get(device.getDeviceName()));
     }
