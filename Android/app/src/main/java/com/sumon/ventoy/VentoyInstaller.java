@@ -1,6 +1,5 @@
 package com.sumon.ventoy;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.UUID;
@@ -46,7 +45,7 @@ final class VentoyInstaller {
             progress.stage("Formatting Ventoy data partition");
             ExfatFormatter.format(disk, layout, upcaseBytes, "Ventoy", random.nextInt(), true);
             progress.stage("Installing VTOYEFI");
-            VentoyEfiImage.install(disk, layout, new ByteArrayInputStream(efi), expectedEfi);
+            VentoyEfiImage.install(disk, layout, efi, expectedEfi);
             progress.stage("Verifying boot metadata");
             verifyRegion(disk, 0, expectedBoot);
             if (scheme == VentoyDiskLayout.Scheme.GPT) {
