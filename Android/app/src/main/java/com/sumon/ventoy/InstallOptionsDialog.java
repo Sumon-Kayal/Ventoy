@@ -52,7 +52,7 @@ public final class InstallOptionsDialog {
         content.addView(secureBoot);
         secureBoot.setEnabled(false);
         TextView reserveLabel = new TextView(activity);
-        reserveLabel.setText("Reserved space (MiB)");
+        reserveLabel.setText(R.string.reserved_space_label);
         content.addView(reserveLabel);
         android.widget.EditText reserve = new android.widget.EditText(activity);
         reserve.setId(View.generateViewId());
@@ -68,7 +68,7 @@ public final class InstallOptionsDialog {
                 .setTitle(R.string.install_options_title)
                 .setView(scroll)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(callback == null ? activity.getString(R.string.install_action_unavailable) : "Review installation", null)
+                .setPositiveButton(callback == null ? activity.getString(R.string.install_action_unavailable) : activity.getString(R.string.review_installation), null)
                 .create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(callback != null && capacityBytes > 0);
@@ -82,7 +82,7 @@ public final class InstallOptionsDialog {
                 dialog.dismiss();
                 callback.onSelected(scheme, reserved);
             } catch (IllegalArgumentException e) {
-                reserve.setError("Invalid reservation or partition layout");
+                reserve.setError(activity.getString(R.string.invalid_reservation));
             }
         });
     }
