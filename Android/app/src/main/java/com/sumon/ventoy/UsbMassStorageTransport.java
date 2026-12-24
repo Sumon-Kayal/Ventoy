@@ -67,10 +67,11 @@ public final class UsbMassStorageTransport implements AutoCloseable {
                 return connection.controlTransfer(0x21, 0xff, 0, iface.getId(), null, 0, timeout);
             }
             public int clearHalt(boolean input, int timeout) {
-                // Android's public USB API cannot synchronize the host data toggle
-                // when clearing an endpoint halt. Fail closed rather than retry
-                // with potentially inconsistent host/device endpoint state.
-                return -1;
+                // Use usbfs to reset both device halt and host data toggle.
+                // The synchronized transport owns the open connection throughout.
+                // Missing native support or ioctl failure still fails closed.
+                return NativeUsbRecovery.clearHalt(connection.getFileDescriptor(),
+                        (input ? in : out).getAddress());
             }
             public void close() {
                 try { connection.releaseInterface(iface); }
