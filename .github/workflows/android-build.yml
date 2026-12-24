@@ -54,7 +54,7 @@ jobs:
           set +o pipefail
           yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
           set -o pipefail
-          "$sdkmanager" --sdk_root="$sdk_root" "platforms;android-36" "build-tools;36.0.0"
+          "$sdkmanager" --sdk_root="$sdk_root" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
           echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
       - name: Prepare verified upstream assets
@@ -84,6 +84,20 @@ jobs:
       - name: Build and test
         working-directory: Android
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
+      - name: Verify packaged native USB recovery libraries
+        working-directory: Android
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import zipfile
+          apks = list(pathlib.Path('app/build/outputs/apk/debug').glob('*.apk'))
+          assert apks, 'No debug APK produced'
+          expected = {f'lib/{abi}/libventoy_usb_recovery.so' for abi in ('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64')}
+          for apk in apks:
+              with zipfile.ZipFile(apk) as archive:
+                  missing = expected - set(archive.namelist())
+                  assert not missing, f'{apk}: missing native libraries: {sorted(missing)}'
+          PY
       - name: Generate genuine Ventoy disk images
         if: github.event_name == 'workflow_dispatch' && inputs.ventoy_version != '' && inputs.ventoy_sha256 != ''
         working-directory: Android
