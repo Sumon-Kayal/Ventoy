@@ -18,6 +18,7 @@ public final class UsbMassStorageTransport implements AutoCloseable {
         if (iface == null || !manager.hasPermission(device)) throw new IOException("Unsupported or unauthorized device");
         in = UsbDeviceManager.findBulkEndpoint(iface, UsbConstants.USB_DIR_IN);
         out = UsbDeviceManager.findBulkEndpoint(iface, UsbConstants.USB_DIR_OUT);
+        if (in == null || out == null) throw new IOException("Missing bulk endpoints");
         connection = manager.openDevice(device);
         if (connection == null) throw new IOException("Cannot open USB device");
         if (!connection.claimInterface(iface, false)) {
@@ -31,33 +32,76 @@ public final class UsbMassStorageTransport implements AutoCloseable {
         if (cdb == null || cdb.length < 1 || cdb.length > 16 || length < 0 || length > 16384)
             throw new IllegalArgumentException("Invalid command");
         int opcode = cdb[0] & 255;
-        if (opcode != 0x12 && opcode != 0x03 && opcode != 0x25 && opcode != 0x28 && opcode != 0x00)
-            throw new IllegalArgumentException("Only supported read-only commands allowed");
+        int expectedLength;
+        switch (opcode) {
+            case 0x00: case 0x03: case 0x12: expectedLength = 6; break;
+            case 0x25: case 0x28: expectedLength = 10; break;
+            case 0x88: expectedLength = 16; break;
+            case 0x9e:
+                if (cdb.length != 16 || (cdb[1] & 255) != 0x10)
+                    throw new IllegalArgumentException("Unsupported service action");
+                expectedLength = 16; break;
+            default: throw new IllegalArgumentException("Only supported read-only commands allowed");
+        }
+        if (cdb.length != expectedLength || (opcode == 0x00 ? length != 0 : length == 0))
+            throw new IllegalArgumentException("Invalid CDB or transfer length");
         int current = ++tag;
         ByteBuffer cbw = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN);
         cbw.putInt(0x43425355).putInt(current).putInt(length);
-        cbw.put((byte) 0x80).put((byte) 0).put((byte) cdb.length).put(cdb);
+        cbw.put((byte) (length == 0 ? 0 : 0x80)).put((byte) 0).put((byte) cdb.length).put(cdb);
         try {
             if (connection.bulkTransfer(out, cbw.array(), 31, TIMEOUT) != 31)
                 throw new IOException("CBW transfer failed");
             byte[] data = new byte[length];
             int received = length == 0 ? 0 : connection.bulkTransfer(in, data, length, TIMEOUT);
-            if (received < 0) throw new IOException("Data transfer failed");
+            boolean dataFailed = received < 0;
+            if (dataFailed) {
+                clearHalt(in);
+                received = 0;
+            }
             byte[] status = new byte[13];
-            if (connection.bulkTransfer(in, status, 13, TIMEOUT) != 13)
-                throw new IOException("CSW transfer failed");
+            int statusLength = connection.bulkTransfer(in, status, 13, TIMEOUT);
+            if (statusLength < 0) {
+                clearHalt(in);
+                statusLength = connection.bulkTransfer(in, status, 13, TIMEOUT);
+            }
+            if (statusLength != 13) throw new IOException("CSW transfer failed");
             ByteBuffer csw = ByteBuffer.wrap(status).order(ByteOrder.LITTLE_ENDIAN);
             if (csw.getInt() != 0x53425355 || csw.getInt() != current)
                 throw new IOException("Invalid CSW");
             long residue = Integer.toUnsignedLong(csw.getInt());
             int code = csw.get() & 255;
-            if (code != 0 || residue != length - received)
-                throw new IOException("SCSI command failed or invalid residue");
+            if (residue > length || code > 1)
+                throw new IOException("Invalid CSW residue or phase error");
+            if (code == 1) throw new CommandFailedException();
+            if (dataFailed || residue != length - received)
+                throw new IOException("Incomplete data transfer or invalid residue");
             return java.util.Arrays.copyOf(data, received);
+        } catch (CommandFailedException e) {
+            throw e;
         } catch (IOException e) {
-            close();
+            try { resetRecovery(); }
+            catch (IOException recovery) { e.addSuppressed(recovery); close(); }
             throw e;
         }
+    }
+
+    public static final class CommandFailedException extends IOException {
+        public CommandFailedException() { super("SCSI command failed; REQUEST SENSE required"); }
+    }
+
+    private void clearHalt(UsbEndpoint endpoint) throws IOException {
+        if (connection.controlTransfer(0x02, 0x01, 0, endpoint.getAddress(),
+                null, 0, TIMEOUT) != 0)
+            throw new IOException("Cannot clear endpoint halt");
+    }
+
+    private void resetRecovery() throws IOException {
+        if (connection.controlTransfer(0x21, 0xff, 0, iface.getId(),
+                null, 0, TIMEOUT) != 0)
+            throw new IOException("BOT reset failed");
+        clearHalt(in);
+        clearHalt(out);
     }
 
     @Override
