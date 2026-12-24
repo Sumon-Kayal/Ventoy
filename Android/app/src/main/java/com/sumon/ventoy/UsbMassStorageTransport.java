@@ -120,6 +120,8 @@ public final class UsbMassStorageTransport implements AutoCloseable {
             byte[] data = new byte[length];
             int received = length == 0 ? 0 : payload == null
                     ? io.bulkIn(data, length, TIMEOUT) : io.bulkOut(payload, length, TIMEOUT);
+            if (received > length)
+                throw new IOException("Invalid USB data transfer length");
             boolean dataFailed = received < 0;
             if (dataFailed) {
                 clearHalt(payload == null);
@@ -149,7 +151,11 @@ public final class UsbMassStorageTransport implements AutoCloseable {
             throw e;
         } catch (IOException e) {
             try { resetRecovery(); }
-            catch (IOException recovery) { e.addSuppressed(recovery); close(); }
+            catch (IOException recovery) {
+                e.addSuppressed(recovery);
+                try { close(); }
+                catch (RuntimeException cleanup) { e.addSuppressed(cleanup); }
+            }
             throw e;
         }
     }
