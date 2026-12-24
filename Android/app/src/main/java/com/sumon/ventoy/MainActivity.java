@@ -22,6 +22,7 @@ public class MainActivity extends Activity {
     private ProgressBar progress;
     private UsbDevice selected;
     private boolean inspecting, destroyed;
+    private OperationProgressDialog.Live liveInstallation;
 
     private int dp(int n) {
         return Math.round(n * getResources().getDisplayMetrics().density);
@@ -234,8 +235,52 @@ public class MainActivity extends Activity {
         refreshDevices();
     }
 
+    // Internal integration only; public destructive entry remains gated pending validation.
+    private void startInstallation(UsbDevice device, long bytes,
+                                   VentoyDiskLayout.Scheme scheme, long reserve) {
+        if (destroyed || inspecting || topologyChanged || !device.equals(selected)
+                || bytes != inspectedCapacity) return;
+        final VentoyAssets assets = new VentoyAssets(getAssets());
+        final VentoyAssetManifest manifest;
+        final byte[] upcase;
+        try {
+            manifest = VentoyAssetManifest.load(getAssets());
+            upcase = assets.upcase(manifest.upcaseHash());
+        } catch (Exception e) {
+            status.setText("Installation assets unavailable: " + e.getMessage());
+            return;
+        }
+        inspecting = true;
+        refresh.setEnabled(false);
+        inspectButton.setEnabled(false);
+        RadioGroup group = (RadioGroup) deviceList.getChildAt(0);
+        for (int i = 0; i < group.getChildCount(); i++) group.getChildAt(i).setEnabled(false);
+        liveInstallation = new OperationProgressDialog.Live(this);
+        controller.install(device, bytes, scheme, reserve, assets, manifest.bootHash(),
+                manifest.coreHash(), manifest.efiHash(), upcase, false, true,
+                new VentoyDeviceController.InstallCallback() {
+                    @Override public void onProgress(String stage) {
+                        if (!destroyed && liveInstallation != null) liveInstallation.stage(stage);
+                    }
+                    @Override public void onSuccess() {
+                        complete(true, "Installation writes verified. Bootability not tested.");
+                    }
+                    @Override public void onError(String message) {
+                        complete(false, message);
+                    }
+                    private void complete(boolean success, String message) {
+                        if (destroyed) return;
+                        if (liveInstallation != null) liveInstallation.finish(success, message);
+                        clearDetails();
+                        finishInspection();
+                        status.setText(message);
+                    }
+                });
+    }
+
     @Override protected void onDestroy() {
         destroyed = true;
+        if (liveInstallation != null) liveInstallation.dismiss();
         if (monitor != null) monitor.close();
         if (controller != null) controller.close();
         super.onDestroy();
