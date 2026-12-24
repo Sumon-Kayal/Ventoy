@@ -11,7 +11,30 @@ Status: pending. Android CI uses `ubuntu-latest`; passing CI is a prerequisite, 
 - Use a dedicated expendable USB drive with no valuable data. Disconnect all other removable drives. Use a charged Android device and reliable OTG adapter.
 - Use an explicitly reviewed engineering build only; never bypass the public safety gate in a distributed APK.
 
-## Test matrix
+## Read-only USB communication qualification
+
+Run this stage before any destructive engineering tests; installation assets and
+boot verification are not required for read-only inspection. Use the debug APK
+from a passing build and record its commit, phone model, Android version, OTG
+adapter and drive model. Keep the public Install and Update gates disabled.
+
+| Case | Expected result |
+| --- | --- |
+| Attach and grant permission | Device inspection reports capacity and partition style |
+| Deny permission, then reconnect | No disk writes; permission can be requested again |
+| Inspect known MBR and GPT drives | Geometry agrees with independent computer inspection |
+| Inspect a multi-LUN reader | Only LUN 0 is addressed in production |
+| Disconnect during inspection | No success report for an incomplete operation; reconnect permits fresh inspection |
+| Repeated attach/inspect/detach | No stale device state or leaked connection |
+| Native library unavailable or endpoint reset rejected | Failed recovery closes the transport |
+| Endpoint stall on a controlled USB test fixture | Successful reset clears host and device endpoint state; failed reset closes transport |
+
+Use a controlled fixture for stall injection; do not deliberately damage a drive.
+A normal successful inspection does not exercise the native recovery ioctl.
+Record the actual result of each case as pass, fail or not tested. Compare
+read-only test disk contents independently before and after testing where practical.
+
+## Destructive test matrix
 
 Record Android version, device model, adapter, USB drive model, capacity, logical sector size, APK commit and asset release version.
 
@@ -28,7 +51,7 @@ Record Android version, device model, adapter, USB drive model, capacity, logica
 | Reserved space | Partition boundaries match requested reservation |
 | Cancellation before writes | No writes |
 | Cancellation or disconnect during writes | Explicit partial-modification warning; no success report |
-| USB endpoint stall requiring unsupported host-side reset | Transport closes safely; no unsafe retry on the same connection |
+| USB endpoint stall with failed native recovery | Transport closes safely; no automatic write replay |
 | Cancellation during EFI image write | Stop between verified batches; no rollback or success report |
 | Activity recreation | No duplicate installation; operation state accurately represented |
 
