@@ -226,7 +226,26 @@ public final class VentoyDeviceController implements AutoCloseable {
     }
 
     private boolean isAttached(UsbDevice device) {
-        return device.equals(manager.getDeviceList().get(device.getDeviceName()));
+        if (device == null || manager == null) return false;
+        UsbDevice current = manager.getDeviceList().get(device.getDeviceName());
+        if (current == null || !device.equals(current)
+                || device.getDeviceId() != current.getDeviceId()
+                || device.getVendorId() != current.getVendorId()
+                || device.getProductId() != current.getProductId()
+                || device.getDeviceClass() != current.getDeviceClass()
+                || device.getDeviceSubclass() != current.getDeviceSubclass()
+                || device.getDeviceProtocol() != current.getDeviceProtocol()
+                || device.getConfigurationCount() != current.getConfigurationCount()
+                || device.getInterfaceCount() != current.getInterfaceCount()) return false;
+        if (manager.hasPermission(device) && manager.hasPermission(current)) {
+            try {
+                if (!java.util.Objects.equals(device.getSerialNumber(), current.getSerialNumber()))
+                    return false;
+            } catch (SecurityException e) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
