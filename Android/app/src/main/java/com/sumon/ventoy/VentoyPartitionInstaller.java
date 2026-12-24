@@ -25,9 +25,9 @@ final class VentoyPartitionInstaller {
             checkCancelled();
             disk.writeBlocksVerified(gpt.backupHeaderLba, 1, gpt.backupHeader, 0);
         } else {
-            // Remove stale standard backup GPT header when switching to MBR.
-            // This sector may belong to the new partition; run before formatting.
-            disk.writeBlocksVerified(layout.diskSectors - 1, 1, new byte[512], 0);
+            // Clear the standard 128-entry backup GPT region before formatting.
+            // The new filesystem may occupy these sectors, so do this first.
+            disk.writeBlocksVerified(layout.diskSectors - 33, 33, new byte[33 * 512], 0);
         }
         // Publish LBA 0 last, after the remaining boot region is verified.
         for (int sector = 1; sector < 2048;) {
