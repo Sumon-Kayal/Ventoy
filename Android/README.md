@@ -1,6 +1,6 @@
 # Ventoy for Android
 
-An experimental Android port of Ventoy, maintained in the `android-release` branch. This is a development project, not a production-ready installer.
+An experimental Android port of Ventoy, maintained in the `Android-release` branch. This is a development project, not a production-ready installer.
 
 ## Requirements
 
@@ -15,7 +15,7 @@ An experimental Android port of Ventoy, maintained in the `android-release` bran
 Clone the repository and enter the Android project:
 
 ```sh
-git clone --branch android-release https://github.com/Sumon-Kayal/Ventoy.git
+git clone --branch Android-release https://github.com/Sumon-Kayal/Ventoy.git
 cd Ventoy/Android
 ```
 
@@ -51,11 +51,11 @@ The expected debug APK location is `app/build/outputs/apk/debug/app-debug.apk`. 
 
 The application includes preliminary USB mass-storage discovery, permission handling, read-only SCSI block access, MBR/GPT inspection, heuristic Ventoy detection, settings and installation dialog previews. These features require build and physical-device verification.
 
-Installation and update operations are disabled. Native Ventoy integration, disk writing, bootloader installation and end-to-end compatibility testing are not implemented. The current project must not be treated as a working Ventoy installer. No successful APK build is asserted by this document.
+Public installation and update operations remain disabled. Experimental internal code implements SCSI block writes with read-back verification, MBR/GPT metadata, Ventoy boot-region generation, exFAT formatting and EFI image installation. These routines can modify or erase disk contents when invoked by authorized engineering callers; they are not exposed as public installation actions. Native Ventoy integration, the update engine, physical USB validation and end-to-end boot compatibility validation remain incomplete. Disk-image tests and optional QEMU boot observations do not establish production readiness. The current project must not be treated as a working Ventoy installer.
 
 ## Continuous integration
 
-Android workflows run on pushes and pull requests targeting `android-release`, and can also be started manually. Successful build runs upload debug APK artifacts for three days. Foundation regression checks do not substitute for physical USB testing.
+Android workflows run on pushes to `Android-release`, `android-release` and `for-android-development`, and on pull requests targeting either release-branch spelling. They can also be started manually. Successful build runs upload debug APK artifacts for three days. Foundation regression checks do not substitute for physical USB testing.
 
 ## Contributing
 
@@ -63,4 +63,4 @@ Keep Android changes isolated from the upstream desktop implementation. Do not c
 
 ## License
 
-See the [repository license](../LICENSE) and applicable upstream notices. This experimental port is not an official Android release from the upstream Ventoy project.
+See the [repository license](../COPYING) and applicable upstream notices. This experimental port is not an official Android release from the upstream Ventoy project.
