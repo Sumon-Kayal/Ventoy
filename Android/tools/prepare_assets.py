@@ -14,7 +14,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--sha256", required=True, help="Trusted release archive SHA-256")
+    parser.add_argument("--upcase", type=Path, help="Canonical 5836-byte exFAT upcase table")
+    parser.add_argument("--upcase-sha256", help="Trusted SHA-256 of canonical upcase table")
     args = parser.parse_args()
+    if bool(args.upcase) != bool(args.upcase_sha256):
+        parser.error("Provide both upcase table and trusted SHA-256")
     with args.archive.open("rb") as stream:
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
     if actual != args.sha256.lower():
@@ -41,8 +45,21 @@ def main():
             name = Path(suffix).name
             prepared[name] = raw
             manifest["assets"][name] = {"size": size, "sha256": hashlib.sha256(data).hexdigest()}
+    if args.upcase:
+        with args.upcase.open("rb") as stream:
+            table = stream.read(5837)
+        digest = hashlib.sha256(table).hexdigest()
+        checksum = 0
+        for byte in table:
+            checksum = (((checksum >> 1) | ((checksum & 1) << 31)) + byte) & 0xffffffff
+        if len(table) != 5836 or checksum != 0xe619d30d or digest != args.upcase_sha256.lower():
+            parser.error("Invalid canonical exFAT upcase table")
+        prepared["upcase.bin"] = table
+        manifest["assets"]["upcase.bin"] = {"size": len(table), "sha256": digest}
     destination = Path(__file__).resolve().parents[1] / "app/src/main/assets/ventoy"
     destination.mkdir(parents=True, exist_ok=True)
+    if not args.upcase:
+        (destination / "upcase.bin").unlink(missing_ok=True)
     for name, raw in prepared.items():
         (destination / name).write_bytes(raw)
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
