@@ -41,8 +41,8 @@ public class VentoyDeviceInspectorTest {
             h.putLong(40, 34).putLong(48, blocks - 34);
             h.putLong(72, 2).putInt(80, 4).putInt(84, 128);
             ByteBuffer e = ByteBuffer.wrap(entries).order(ByteOrder.LITTLE_ENDIAN);
-            e.putLong(0, 1).putLong(32, 2048).putLong(40, 92047);
-            e.putLong(128, 2).putLong(160, start).putLong(168, start + 65535);
+            e.putLong(0, 1).putLong(16, 1).putLong(32, 2048).putLong(40, 92047);
+            e.putLong(128, 2).putLong(144, 2).putLong(160, start).putLong(168, start + 65535);
             h.putInt(88, crc(entries, 512));
             h.putInt(16, crc(header, 92));
         }
