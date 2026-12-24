@@ -11,6 +11,14 @@ final class VentoyPartitionInstaller {
                         byte[] boot, byte[] core, byte[] ventoyUuid, int signature,
                         UUID diskGuid, UUID dataGuid, UUID efiGuid,
                         boolean efiSystemType, boolean confirmed) throws IOException {
+        install(disk, layout, boot, core, ventoyUuid, signature, diskGuid, dataGuid,
+                efiGuid, efiSystemType, confirmed, true);
+    }
+
+    static void install(ScsiBlockDevice disk, VentoyDiskLayout layout,
+                        byte[] boot, byte[] core, byte[] ventoyUuid, int signature,
+                        UUID diskGuid, UUID dataGuid, UUID efiGuid,
+                        boolean efiSystemType, boolean confirmed, boolean clearMbrTail) throws IOException {
         if (!confirmed) throw new IOException("Partition installation not authorized");
         if (disk.getBlockSize() != 512 || disk.getBlockCount() != layout.diskSectors)
             throw new IOException("Device geometry changed");
@@ -24,7 +32,7 @@ final class VentoyPartitionInstaller {
             disk.writeBlocksVerified(gpt.backupEntriesLba, 32, gpt.entries, 0);
             checkCancelled();
             disk.writeBlocksVerified(gpt.backupHeaderLba, 1, gpt.backupHeader, 0);
-        } else {
+        } else if (clearMbrTail) {
             // Clear the standard 128-entry backup GPT region before formatting.
             // The new filesystem may occupy these sectors, so do this first.
             disk.writeBlocksVerified(layout.diskSectors - 33, 33, new byte[33 * 512], 0);
