@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ventoy</string>
+    <string name="screen_title">Ventoy for Android</string>
+    <string name="preview_label">Development preview • Read-only</string>
+    <string name="usb_storage">USB storage</string>
+    <string name="refresh_devices">Refresh USB devices</string>
+    <string name="selected_none">Selected device: None</string>
+    <string name="selected_device">Selected device: %1$s</string>
+    <string name="inspect_device">Inspect selected device</string>
+    <string name="device_information">Device information</string>
+    <string name="capacity_unknown">Capacity: —</string>
+    <string name="capacity_value">Capacity: %1$s</string>
+    <string name="partition_unknown">Partition style: —</string>
+    <string name="partition_value">Partition style: %1$s</string>
+    <string name="ventoy_unknown">Ventoy: —</string>
+    <string name="ventoy_value">Ventoy: %1$s</string>
+    <string name="operations">Operations</string>
+    <string name="install_unavailable">Install Ventoy (not available)</string>
+    <string name="update_unavailable">Update Ventoy (not available)</string>
+    <string name="operations_disabled">Installation and update are disabled until the disk-writing engine is implemented and tested.</string>
+    <string name="connect_usb">Connect a USB storage device using OTG.</string>
+    <string name="about">About</string>
+    <string name="about_message">%1$s\nDevelopment preview. USB inspection only. No disk changes are supported.</string>
+    <string name="ready_to_inspect">Ready to inspect.</string>
+    <string name="no_compatible_usb">No compatible USB storage detected.</string>
+    <string name="connect_compatible_usb">Connect a compatible USB OTG drive.</string>
+    <string name="select_device">Select a USB device.</string>
+    <string name="inspecting_device">Requesting USB access and inspecting device…</string>
+    <string name="inspection_complete">Inspection complete. No disk changes made.</string>
+    <string name="inspection_failed">Inspection failed: %1$s</string>
+</resources>
