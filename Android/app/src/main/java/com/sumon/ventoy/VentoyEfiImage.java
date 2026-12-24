@@ -24,6 +24,8 @@ final class VentoyEfiImage {
         byte[] payload = new byte[(int) (layout.efiSectors * VentoyDiskLayout.SECTOR_SIZE)];
         int offset = 0;
         while (offset < payload.length) {
+            if (Thread.currentThread().isInterrupted())
+                throw new IOException("EFI installation cancelled before writing");
             int n = image.read(payload, offset, payload.length - offset);
             if (n <= 0) throw new IOException("Incomplete EFI image");
             offset += n;
@@ -50,6 +52,17 @@ final class VentoyEfiImage {
             throw new IOException("Invalid EFI boot sector signature");
         if (Thread.currentThread().isInterrupted())
             throw new IOException("EFI installation cancelled before writing");
-        disk.writeBlocksVerified(layout.efiStart, (int) layout.efiSectors, payload, 0);
+        // Bound each verified write so cancellation stops subsequent batches.
+        int batchSectors = 128;
+        for (int sector = 0; sector < layout.efiSectors; ) {
+            if (Thread.currentThread().isInterrupted())
+                throw new IOException("EFI installation cancelled; disk contents may have changed");
+            int count = (int) Math.min(batchSectors, layout.efiSectors - sector);
+            disk.writeBlocksVerified(layout.efiStart + sector, count, payload,
+                    sector * VentoyDiskLayout.SECTOR_SIZE);
+            sector += count;
+        }
+        if (Thread.currentThread().isInterrupted())
+            throw new IOException("EFI installation cancelled; disk contents may have changed");
     }
 }
