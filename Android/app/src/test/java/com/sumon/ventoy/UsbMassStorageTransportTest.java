@@ -14,7 +14,7 @@ public class UsbMassStorageTransportTest {
         final ArrayDeque<byte[]> replies = new ArrayDeque<>();
         final List<String> events = new ArrayList<>();
         byte[] cbw;
-        boolean failOut, failReset, disconnected, disconnectOnIn;
+        boolean failOut, failReset, disconnected, disconnectOnIn, oversizedIn, failClose;
         public int bulkOut(byte[] data, int length, int timeout) {
             events.add("out");
             cbw = data.clone();
@@ -24,6 +24,7 @@ public class UsbMassStorageTransportTest {
             events.add("in");
             if (disconnectOnIn) disconnected = true;
             if (disconnected) return -1;
+            if (oversizedIn) { oversizedIn = false; return length + 1; }
             byte[] reply = replies.remove();
             if (reply.length == 0) return -1;
             assertTrue(reply.length <= length);
@@ -32,7 +33,7 @@ public class UsbMassStorageTransportTest {
         }
         public int reset(int timeout) { events.add("reset"); return failReset || disconnected ? -1 : 0; }
         public int clearHalt(boolean input, int timeout) { events.add(input ? "clearIn" : "clearOut"); return disconnected ? -1 : 0; }
-        public void close() { events.add("close"); }
+        public void close() { events.add("close"); if (failClose) throw new IllegalStateException("Cleanup failed"); }
         void status(int tag, int residue, int code) {
             replies.add(ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
                     .putInt(0x53425355).putInt(tag).putInt(residue).put((byte) code).array());
@@ -168,5 +169,27 @@ public class UsbMassStorageTransportTest {
             assertEquals(events, f.events.size());
         }
         assertEquals(1, java.util.Collections.frequency(f.events, "close"));
+    }
+    @Test public void oversizedDataTransferTriggersRecovery() throws IOException {
+        Fake f = new Fake(); f.oversizedIn = true; f.status(2, 0, 0);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            IOException e = assertThrows(IOException.class, () -> t.readCommand(inquiry(), 4));
+            assertEquals("Invalid USB data transfer length", e.getMessage());
+            assertEquals(List.of("out", "in", "reset", "clearIn", "clearOut"), f.events);
+            t.readCommand(ready(), 0);
+        }
+    }
+
+    @Test public void cleanupFailurePreservesOriginalTransferError() throws IOException {
+        Fake f = new Fake(); f.failOut = true; f.failReset = true; f.failClose = true;
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            IOException e = assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals("CBW transfer failed", e.getMessage());
+            assertEquals(2, e.getSuppressed().length);
+            assertEquals("BOT reset failed", e.getSuppressed()[0].getMessage());
+            assertEquals("Cleanup failed", e.getSuppressed()[1].getMessage());
+            assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals(List.of("out", "reset", "close"), f.events);
+        }
     }
 }
