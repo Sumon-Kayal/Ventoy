@@ -95,6 +95,37 @@ public class VentoyDiskImageTest {
         }
     }
 
+    @Test public void efiImageIntegrityAndPlacement() throws Exception {
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            VentoyDiskLayout layout = VentoyDiskLayout.plan(VentoyDiskLayout.Scheme.GPT, SECTORS, 512, 0);
+            byte[] payload = new byte[32 * 1024 * 1024];
+            new java.util.Random(42).nextBytes(payload);
+            payload[510] = 0x55;
+            payload[511] = (byte) 0xaa;
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(payload);
+            assertThrows(IOException.class, () -> VentoyEfiImage.install(disk, layout,
+                    new ByteArrayInputStream(payload), new byte[32]));
+            assertThrows(IOException.class, () -> VentoyEfiImage.install(disk, layout,
+                    new ByteArrayInputStream(payload, 0, payload.length - 1), hash));
+            assertEquals(0, image.writes);
+            VentoyEfiImage.install(disk, layout, new ByteArrayInputStream(payload), hash);
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] chunk = new byte[128 * 512];
+            for (long i = 0; i < layout.efiSectors; i += 128) {
+                int count = (int) Math.min(128, layout.efiSectors - i);
+                disk.readBlocks(layout.efiStart + i, count, chunk, 0);
+                digest.update(chunk, 0, count * 512);
+            }
+            assertArrayEquals(hash, digest.digest());
+            byte[] neighbor = new byte[512];
+            disk.readBlocks(layout.efiStart - 1, 1, neighbor, 0);
+            assertArrayEquals(new byte[512], neighbor);
+            disk.readBlocks(layout.efiStart + layout.efiSectors, 1, neighbor, 0);
+            assertArrayEquals(new byte[512], neighbor);
+        }
+    }
+
     @Test public void mbrImage() throws IOException { exercise(VentoyDiskLayout.Scheme.MBR); }
     @Test public void gptImage() throws IOException { exercise(VentoyDiskLayout.Scheme.GPT); }
 }
