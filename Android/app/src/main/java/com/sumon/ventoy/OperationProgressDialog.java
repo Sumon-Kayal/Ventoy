@@ -37,7 +37,7 @@ public final class OperationProgressDialog {
             progress.setIndeterminate(true);
             content.addView(progress);
             notice = new TextView(activity);
-            notice.setText("Do not disconnect the USB drive while installation is running.");
+            notice.setText(R.string.install_disconnect_warning);
             content.addView(notice);
             AlertDialog.Builder builder = new AlertDialog.Builder(activity)
                     .setTitle(R.string.install_progress_title)
@@ -52,8 +52,8 @@ public final class OperationProgressDialog {
                     if (finished || cancelling) return;
                     cancelling = true;
                     dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
-                    status.setText("Cancellation requested. Waiting for the current operation to stop.");
-                    notice.setText("Do not disconnect yet. Previously written data cannot be restored automatically.");
+                    status.setText(R.string.cancel_requested);
+                    notice.setText(R.string.cancel_data_warning);
                     cancelAction.run();
                 });
             }
