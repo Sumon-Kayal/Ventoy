@@ -52,6 +52,8 @@ public final class InstallOptionsDialog {
         reserveLabel.setText("Reserved space (MiB)");
         content.addView(reserveLabel);
         android.widget.EditText reserve = new android.widget.EditText(activity);
+        reserve.setId(View.generateViewId());
+        reserveLabel.setLabelFor(reserve.getId());
         reserve.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         reserve.setText("0");
         content.addView(reserve);
