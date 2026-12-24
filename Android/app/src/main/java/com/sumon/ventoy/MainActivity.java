@@ -95,7 +95,27 @@ public class MainActivity extends Activity {
         Button update = button(layout, getString(R.string.update_unavailable));
         update.setEnabled(false);
         text(layout, getString(R.string.operations_disabled), 14);
-        button(layout, getString(R.string.install_options_title)).setOnClickListener(v -> InstallOptionsDialog.show(this));
+        button(layout, getString(R.string.install_options_title)).setOnClickListener(v -> {
+            if (inspecting || selected == null || inspectedCapacity <= 0 || topologyChanged) {
+                status.setText(getString(R.string.ready_to_inspect));
+                return;
+            }
+            final UsbDevice target = selected;
+            final long bytes = inspectedCapacity;
+            InstallOptionsDialog.show(this, bytes, (scheme, reserve) -> {
+                if (destroyed || inspecting || topologyChanged || !target.equals(selected)
+                        || bytes != inspectedCapacity) return;
+                InstallConfirmationDialog.show(this, target, bytes, scheme, reserve,
+                        (device, confirmedBytes, confirmedScheme, confirmedReserve) -> {
+                            if (destroyed || inspecting || topologyChanged || !device.equals(selected)
+                                    || confirmedBytes != inspectedCapacity) return;
+                            new AlertDialog.Builder(this)
+                                    .setTitle(R.string.install_options_title)
+                                    .setMessage("Configuration reviewed. Installation remains disabled pending asset and safety validation. No data was written.")
+                                    .setPositiveButton(android.R.string.ok, null).show();
+                        });
+            });
+        });
         button(layout, getString(R.string.confirm_install_title)).setOnClickListener(v -> {
             if (!inspecting && selected != null && inspectedCapacity > 0)
                 InstallConfirmationDialog.show(this, selected, inspectedCapacity);
