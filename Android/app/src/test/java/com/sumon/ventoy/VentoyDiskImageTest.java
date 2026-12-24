@@ -14,6 +14,8 @@ public class VentoyDiskImageTest {
         final File path;
         final RandomAccessFile file;
         int writes;
+        long interruptAfterReadLba = -1;
+        int interruptAfterReadLength;
         Image() throws IOException {
             path = Files.createTempFile("ventoy-test-", ".img").toFile();
             RandomAccessFile opened = null;
@@ -38,6 +40,9 @@ public class VentoyDiskImageTest {
             byte[] data = new byte[length];
             file.seek(Integer.toUnsignedLong(ByteBuffer.wrap(cdb).getInt(2)) * 512);
             file.readFully(data);
+            if (Integer.toUnsignedLong(ByteBuffer.wrap(cdb).getInt(2)) == interruptAfterReadLba
+                    && length == interruptAfterReadLength)
+                Thread.currentThread().interrupt();
             return data;
         }
         public void writeCommand(byte[] cdb, byte[] data) throws IOException {
@@ -338,6 +343,38 @@ public class VentoyDiskImageTest {
             assertEquals(0, image.writes);
             VentoyInstaller.verifyRegion(disk, 0, expected);
             assertEquals(0, image.writes);
+        }
+    }
+
+    @Test public void cancelledExfatPublicationLeavesPrimaryInvalid() throws Exception {
+        byte[] upcase;
+        try (InputStream in = getClass().getResourceAsStream("/upcase_table.h")) {
+            assertNotNull(in);
+            String header = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.US_ASCII);
+            java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("0x([0-9a-fA-F]{2})")
+                    .matcher(header.substring(header.indexOf("= {") + 3, header.indexOf("};")));
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            while (matcher.find()) bytes.write(Integer.parseInt(matcher.group(1), 16));
+            upcase = bytes.toByteArray();
+        }
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            VentoyDiskLayout layout = VentoyDiskLayout.plan(VentoyDiskLayout.Scheme.MBR, SECTORS, 512, 0);
+            image.interruptAfterReadLba = layout.dataStart + 12;
+            image.interruptAfterReadLength = 12 * 512;
+            try {
+                assertThrows(IOException.class, () -> ExfatFormatter.format(disk, layout,
+                        upcase, "Ventoy", 42, true));
+                assertTrue(Thread.currentThread().isInterrupted());
+            } finally {
+                Thread.interrupted();
+                image.interruptAfterReadLba = -1;
+            }
+            byte[] actual = new byte[24 * 512];
+            disk.readBlocks(layout.dataStart, 24, actual, 0);
+            assertArrayEquals(new byte[12 * 512], java.util.Arrays.copyOf(actual, 12 * 512));
+            assertEquals("EXFAT   ", new String(actual, 12 * 512 + 3, 8,
+                    java.nio.charset.StandardCharsets.US_ASCII));
         }
     }
 }
