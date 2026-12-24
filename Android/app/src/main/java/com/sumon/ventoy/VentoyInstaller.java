@@ -61,6 +61,8 @@ final class VentoyInstaller {
                 VentoyGpt gpt = VentoyGpt.build(layout, diskGuid, dataGuid, efiGuid, boot, efiSystemType);
                 verifyRegion(disk, gpt.backupEntriesLba, gpt.entries);
                 verifyRegion(disk, gpt.backupHeaderLba, gpt.backupHeader);
+                checkCancellation();
+                GptPartitionTable.verifyBackup(disk);
             }
             checkCancellation();
         } catch (IOException | RuntimeException e) {
