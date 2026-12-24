@@ -5,12 +5,27 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 public final class ScsiBlockDevice {
-    private final UsbMassStorageTransport transport;
+    @FunctionalInterface
+    interface ReadTransport {
+        byte[] readCommand(byte[] cdb, int length) throws IOException;
+    }
+
+    private final ReadTransport transport;
+    private final Object commandLock;
     private final long blockCount;
     private final int blockSize;
 
     public ScsiBlockDevice(UsbMassStorageTransport transport) throws IOException {
+        this(java.util.Objects.requireNonNull(transport)::readCommand, transport);
+    }
+
+    ScsiBlockDevice(ReadTransport transport) throws IOException {
+        this(transport, transport);
+    }
+
+    private ScsiBlockDevice(ReadTransport transport, Object commandLock) throws IOException {
         this.transport = java.util.Objects.requireNonNull(transport);
+        this.commandLock = java.util.Objects.requireNonNull(commandLock);
         byte[] cdb = new byte[10];
         cdb[0] = 0x25;
         byte[] capacity = readCommand(cdb, 8);
@@ -39,7 +54,7 @@ public final class ScsiBlockDevice {
     }
 
     private byte[] readCommand(byte[] cdb, int length) throws IOException {
-        synchronized (transport) {
+        synchronized (commandLock) {
             try {
                 return transport.readCommand(cdb, length);
             } catch (UsbMassStorageTransport.CommandFailedException failure) {
