@@ -14,7 +14,7 @@ public class UsbMassStorageTransportTest {
         final ArrayDeque<byte[]> replies = new ArrayDeque<>();
         final List<String> events = new ArrayList<>();
         byte[] cbw;
-        boolean failOut, failReset, disconnected, disconnectOnIn, oversizedIn, failClose;
+        boolean failOut, failReset, disconnected, disconnectOnIn, oversizedIn, failClose, failClearHalt;
         public int bulkOut(byte[] data, int length, int timeout) {
             events.add("out");
             cbw = data.clone();
@@ -32,7 +32,7 @@ public class UsbMassStorageTransportTest {
             return reply.length;
         }
         public int reset(int timeout) { events.add("reset"); return failReset || disconnected ? -1 : 0; }
-        public int clearHalt(boolean input, int timeout) { events.add(input ? "clearIn" : "clearOut"); return disconnected ? -1 : 0; }
+        public int clearHalt(boolean input, int timeout) { events.add(input ? "clearIn" : "clearOut"); return disconnected || failClearHalt ? -1 : 0; }
         public void close() { events.add("close"); if (failClose) throw new IllegalStateException("Cleanup failed"); }
         void status(int tag, int residue, int code) {
             replies.add(ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
@@ -221,5 +221,19 @@ public class UsbMassStorageTransportTest {
             assertThrows(IOException.class, t::synchronizeCache);
             assertTrue(f.events.isEmpty());
         }
+    }
+    @Test public void unsupportedEndpointRecoveryClosesTransport() throws IOException {
+        Fake f = new Fake(); f.failClearHalt = true;
+        f.replies.add(new byte[0]);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            IOException e = assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals("Cannot clear endpoint halt", e.getMessage());
+            assertEquals(1, e.getSuppressed().length);
+            assertEquals(List.of("out", "in", "clearIn", "reset", "clearIn", "close"), f.events);
+            int events = f.events.size();
+            assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals(events, f.events.size());
+        }
+        assertEquals(1, java.util.Collections.frequency(f.events, "close"));
     }
 }
