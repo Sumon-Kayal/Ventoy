@@ -91,6 +91,7 @@ final class VentoyInstaller {
             int bytes = Math.min(65536, expected.length - offset);
             byte[] actual = new byte[bytes];
             disk.readBlocks(first + offset / 512, bytes / 512, actual, 0);
+            if (Thread.currentThread().isInterrupted()) throw new IOException("Verification cancelled");
             for (int i = 0; i < bytes; i++)
                 if (actual[i] != expected[offset + i])
                     throw new IOException("Final boot metadata mismatch at LBA " + (first + (offset + i) / 512));
