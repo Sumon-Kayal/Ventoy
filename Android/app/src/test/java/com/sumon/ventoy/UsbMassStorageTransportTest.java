@@ -1,0 +1,141 @@
+package com.sumon.ventoy;
+
+import org.junit.Test;
+import static org.junit.Assert.*;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+
+public class UsbMassStorageTransportTest {
+    private static final class Fake implements UsbMassStorageTransport.BotIo {
+        final ArrayDeque<byte[]> replies = new ArrayDeque<>();
+        final List<String> events = new ArrayList<>();
+        byte[] cbw;
+        boolean failOut, failReset;
+        public int bulkOut(byte[] data, int length, int timeout) {
+            events.add("out");
+            cbw = data.clone();
+            return failOut ? -1 : length;
+        }
+        public int bulkIn(byte[] data, int length, int timeout) {
+            events.add("in");
+            byte[] reply = replies.remove();
+            if (reply.length == 0) return -1;
+            assertTrue(reply.length <= length);
+            System.arraycopy(reply, 0, data, 0, reply.length);
+            return reply.length;
+        }
+        public int reset(int timeout) { events.add("reset"); return failReset ? -1 : 0; }
+        public int clearHalt(boolean input, int timeout) { events.add(input ? "clearIn" : "clearOut"); return 0; }
+        public void close() { events.add("close"); }
+        void status(int tag, int residue, int code) {
+            replies.add(ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(0x53425355).putInt(tag).putInt(residue).put((byte) code).array());
+        }
+    }
+    private static byte[] inquiry() { return new byte[]{0x12, 0, 0, 0, 4, 0}; }
+    private static byte[] ready() { return new byte[6]; }
+
+    @Test public void cbwEncodingAndData() throws IOException {
+        Fake f = new Fake();
+        f.replies.add(new byte[]{1, 2, 3, 4}); f.status(1, 0, 0);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            assertArrayEquals(new byte[]{1, 2, 3, 4}, t.readCommand(inquiry(), 4));
+            ByteBuffer b = ByteBuffer.wrap(f.cbw).order(ByteOrder.LITTLE_ENDIAN);
+            assertEquals(31, f.cbw.length);
+            assertEquals(0x43425355, b.getInt());
+            assertEquals(1, b.getInt());
+            assertEquals(4, b.getInt());
+            assertEquals(0x80, b.get() & 255);
+            assertEquals(0, b.get());
+            assertEquals(6, b.get());
+            byte[] cdb = new byte[6]; b.get(cdb);
+            assertArrayEquals(inquiry(), cdb);
+            while (b.hasRemaining()) assertEquals(0, b.get());
+        }
+    }
+    @Test public void noDataAndIncrementingTags() throws IOException {
+        Fake f = new Fake(); f.status(1, 0, 0); f.status(2, 0, 0);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            assertEquals(0, t.readCommand(ready(), 0).length);
+            assertEquals(0, f.cbw[12]);
+            t.readCommand(ready(), 0);
+            assertEquals(2, ByteBuffer.wrap(f.cbw).order(ByteOrder.LITTLE_ENDIAN).getInt(4));
+            assertEquals(List.of("out", "in", "out", "in"), f.events);
+        }
+    }
+    @Test public void shortDataWithMatchingResidue() throws IOException {
+        Fake f = new Fake(); f.replies.add(new byte[]{1, 2}); f.status(1, 2, 0);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            assertArrayEquals(new byte[]{1, 2}, t.readCommand(inquiry(), 4));
+        }
+    }
+    @Test public void commandFailureDoesNotReset() throws IOException {
+        Fake f = new Fake(); f.status(1, 0, 1); f.status(2, 0, 0);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            assertThrows(UsbMassStorageTransport.CommandFailedException.class, () -> t.readCommand(ready(), 0));
+            t.readCommand(ready(), 0);
+            assertFalse(f.events.contains("reset"));
+        }
+    }
+    @Test public void statusStallRetries() throws IOException {
+        Fake f = new Fake(); f.replies.add(new byte[0]); f.status(1, 0, 0);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            t.readCommand(ready(), 0);
+            assertEquals(List.of("out", "in", "clearIn", "in"), f.events);
+        }
+    }
+    @Test public void dataStallWithCommandFailure() throws IOException {
+        Fake f = new Fake(); f.replies.add(new byte[0]); f.status(1, 4, 1);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            assertThrows(UsbMassStorageTransport.CommandFailedException.class, () -> t.readCommand(inquiry(), 4));
+            assertEquals(List.of("out", "in", "clearIn", "in"), f.events);
+        }
+    }
+    @Test public void invalidTagTriggersReset() throws IOException {
+        Fake f = new Fake(); f.status(99, 0, 0); f.status(2, 0, 0);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals(List.of("out", "in", "reset", "clearIn", "clearOut"), f.events);
+            t.readCommand(ready(), 0);
+        }
+    }
+    @Test public void phaseErrorTriggersReset() throws IOException {
+        Fake f = new Fake(); f.status(1, 0, 2);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertTrue(f.events.contains("reset"));
+        }
+    }
+    @Test public void invalidResidueTriggersReset() throws IOException {
+        Fake f = new Fake(); f.status(1, 1, 0);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertTrue(f.events.contains("reset"));
+        }
+    }
+    @Test public void failedResetClosesTransport() throws IOException {
+        Fake f = new Fake(); f.failOut = true; f.failReset = true;
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            IOException e = assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals(1, e.getSuppressed().length);
+            assertEquals(List.of("out", "reset", "close"), f.events);
+            assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+        }
+        assertEquals(1, java.util.Collections.frequency(f.events, "close"));
+    }
+    @Test public void rejectsWritesAndInvalidCommandsBeforeIo() throws IOException {
+        Fake f = new Fake();
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            byte[] write = new byte[10]; write[0] = 0x2a;
+            assertThrows(IllegalArgumentException.class, () -> t.readCommand(write, 512));
+            assertThrows(IllegalArgumentException.class, () -> t.readCommand(inquiry(), 16385));
+            assertThrows(IllegalArgumentException.class, () -> t.readCommand(ready(), 1));
+            assertThrows(IllegalArgumentException.class, () -> t.readCommand(null, 0));
+            assertTrue(f.events.isEmpty());
+        }
+    }
+}
