@@ -6,6 +6,15 @@ on:
   pull_request:
     branches: [android-release]
   workflow_dispatch:
+    inputs:
+      ventoy_version:
+        description: 'Optional upstream Ventoy release version (without v)'
+        required: false
+        type: string
+      ventoy_sha256:
+        description: 'Trusted SHA-256 of upstream Linux release archive'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -39,6 +48,25 @@ jobs:
           "$sdkmanager" --sdk_root="$sdk_root" "platforms;android-36" "build-tools;36.0.0"
           echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+      - name: Prepare verified upstream assets
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ inputs.ventoy_version }}
+          SHA256: ${{ inputs.ventoy_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$VERSION" && -z "$SHA256" ]]; then
+            echo "Building preview APK without installation assets"
+            exit 0
+          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SHA256" =~ ^[a-fA-F0-9]{64}$ ]]
+          archive="$(mktemp)"
+          trap 'rm -f "$archive"' EXIT
+          curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
+            "https://github.com/ventoy/Ventoy/releases/download/v${VERSION}/ventoy-${VERSION}-linux.tar.gz" -o "$archive"
+          python3 Android/tools/prepare_assets.py "$archive" --sha256 "$SHA256"
       - name: Build and test
         working-directory: Android
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
