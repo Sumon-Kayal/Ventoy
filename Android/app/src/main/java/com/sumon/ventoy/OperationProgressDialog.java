@@ -16,9 +16,14 @@ public final class OperationProgressDialog {
         private final AlertDialog dialog;
         private final TextView status;
         private final ProgressBar progress;
-        private boolean finished;
+        private boolean finished, cancelling;
+        private final TextView notice;
 
         Live(Activity activity) {
+            this(activity, null);
+        }
+
+        Live(Activity activity, Runnable cancelAction) {
             this.activity = activity;
             LinearLayout content = new LinearLayout(activity);
             content.setOrientation(LinearLayout.VERTICAL);
@@ -31,19 +36,31 @@ public final class OperationProgressDialog {
             progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
             progress.setIndeterminate(true);
             content.addView(progress);
-            TextView notice = new TextView(activity);
+            notice = new TextView(activity);
             notice.setText("Do not disconnect the USB drive while installation is running.");
             content.addView(notice);
-            dialog = new AlertDialog.Builder(activity)
+            AlertDialog.Builder builder = new AlertDialog.Builder(activity)
                     .setTitle(R.string.install_progress_title)
                     .setView(content).setCancelable(false)
-                    .setPositiveButton(android.R.string.ok, null).create();
+                    .setPositiveButton(android.R.string.ok, null);
+            if (cancelAction != null) builder.setNegativeButton(android.R.string.cancel, null);
+            dialog = builder.create();
             dialog.show();
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            if (cancelAction != null) {
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+                    if (finished || cancelling) return;
+                    cancelling = true;
+                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+                    status.setText("Cancellation requested. Waiting for the current operation to stop.");
+                    notice.setText("Do not disconnect yet. Previously written data cannot be restored automatically.");
+                    cancelAction.run();
+                });
+            }
         }
 
         void stage(String message) {
-            if (!finished && !activity.isDestroyed() && dialog.isShowing())
+            if (!finished && !cancelling && !activity.isDestroyed() && dialog.isShowing())
                 status.setText(message);
         }
 
@@ -56,6 +73,9 @@ public final class OperationProgressDialog {
             progress.setMax(100);
             progress.setProgress(success ? 100 : 0);
             if (!success) progress.setVisibility(android.view.View.GONE);
+            notice.setVisibility(android.view.View.GONE);
+            if (dialog.getButton(AlertDialog.BUTTON_NEGATIVE) != null)
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setVisibility(android.view.View.GONE);
             dialog.setCancelable(true);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
         }
