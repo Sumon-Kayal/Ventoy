@@ -44,4 +44,28 @@ public class VentoyDeviceControllerTest {
             assertTrue(controller.listDevices().isEmpty());
         }
     }
+
+    @Test public void detachedDeviceRejectedAndClosedControllerRejectsInspection() {
+        android.hardware.usb.UsbDevice device =
+                org.robolectric.util.ReflectionHelpers.newInstance(android.hardware.usb.UsbDevice.class);
+        // No device is registered with the simulated USB manager.
+        java.util.List<String> errors = new java.util.ArrayList<>();
+        VentoyDeviceController.Callback callback = new VentoyDeviceController.Callback() {
+            public void onSuccess(VentoyDeviceInspector.Result result) {
+                fail("Unexpected inspection success");
+            }
+            public void onError(String message) { errors.add(message); }
+        };
+        try (VentoyDeviceController controller =
+                     new VentoyDeviceController(RuntimeEnvironment.getApplication())) {
+            controller.inspect(device, callback);
+            controller.inspect(device, callback);
+            assertEquals(java.util.Arrays.asList("USB device disconnected",
+                    "USB device disconnected"), errors);
+            controller.close();
+            controller.inspect(device, callback);
+            assertEquals("Controller unavailable or busy", errors.get(2));
+            assertEquals(3, errors.size());
+        }
+    }
 }
