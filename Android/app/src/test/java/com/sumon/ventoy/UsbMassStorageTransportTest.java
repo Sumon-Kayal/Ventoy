@@ -14,7 +14,7 @@ public class UsbMassStorageTransportTest {
         final ArrayDeque<byte[]> replies = new ArrayDeque<>();
         final List<String> events = new ArrayList<>();
         byte[] cbw;
-        boolean failOut, failReset, disconnected, disconnectOnIn, oversizedIn, failClose, failClearHalt;
+        boolean failOut, failReset, disconnected, disconnectOnIn, oversizedIn, failClose, failClearHalt, throwOnIn, throwOnReset;
         public int bulkOut(byte[] data, int length, int timeout) {
             events.add("out");
             cbw = data.clone();
@@ -22,6 +22,7 @@ public class UsbMassStorageTransportTest {
         }
         public int bulkIn(byte[] data, int length, int timeout) {
             events.add("in");
+            if (throwOnIn) throw new IllegalStateException("Backend disconnected");
             if (disconnectOnIn) disconnected = true;
             if (disconnected) return -1;
             if (oversizedIn) { oversizedIn = false; return length + 1; }
@@ -31,7 +32,7 @@ public class UsbMassStorageTransportTest {
             System.arraycopy(reply, 0, data, 0, reply.length);
             return reply.length;
         }
-        public int reset(int timeout) { events.add("reset"); return failReset || disconnected ? -1 : 0; }
+        public int reset(int timeout) { events.add("reset"); if (throwOnReset) throw new IllegalStateException("Reset backend failed"); return failReset || disconnected ? -1 : 0; }
         public int clearHalt(boolean input, int timeout) { events.add(input ? "clearIn" : "clearOut"); return disconnected || failClearHalt ? -1 : 0; }
         public void close() { events.add("close"); if (failClose) throw new IllegalStateException("Cleanup failed"); }
         void status(int tag, int residue, int code) {
@@ -235,5 +236,29 @@ public class UsbMassStorageTransportTest {
             assertEquals(events, f.events.size());
         }
         assertEquals(1, java.util.Collections.frequency(f.events, "close"));
+    }
+    @Test public void unexpectedBackendExceptionInvalidatesTransport() throws IOException {
+        Fake f = new Fake(); f.throwOnIn = true;
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            IOException e = assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals("USB backend failed; transport closed", e.getMessage());
+            assertEquals("Backend disconnected", e.getCause().getMessage());
+            assertEquals(List.of("out", "in", "close"), f.events);
+            assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals(List.of("out", "in", "close"), f.events);
+        }
+        assertEquals(1, java.util.Collections.frequency(f.events, "close"));
+    }
+
+    @Test public void unexpectedResetExceptionPreservesTransferFailure() throws IOException {
+        Fake f = new Fake(); f.failOut = true; f.throwOnReset = true;
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            IOException e = assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals("CBW transfer failed", e.getMessage());
+            assertEquals(1, e.getSuppressed().length);
+            assertEquals("Reset backend failed", e.getSuppressed()[0].getMessage());
+            assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals(List.of("out", "reset", "close"), f.events);
+        }
     }
 }
