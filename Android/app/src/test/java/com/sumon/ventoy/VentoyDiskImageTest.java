@@ -236,6 +236,44 @@ public class VentoyDiskImageTest {
         }
     }
 
+    @Test public void mbrTailCleanupAndStagedPreservation() throws IOException {
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            VentoyDiskLayout layout = VentoyDiskLayout.plan(VentoyDiskLayout.Scheme.MBR, SECTORS, 512, 0);
+            byte[] marker = new byte[33 * 512];
+            java.util.Arrays.fill(marker, (byte) 0x5a);
+            byte[] actual = new byte[marker.length];
+            byte[] boot = new byte[512], core = new byte[2047 * 512], uuid = new byte[16];
+            UUID a = UUID.randomUUID(), b = UUID.randomUUID(), c = UUID.randomUUID();
+            disk.writeBlocksVerified(SECTORS - 33, 33, marker, 0);
+            VentoyPartitionInstaller.install(disk, layout, boot, core, uuid, 42, a, b, c, false, true);
+            disk.readBlocks(SECTORS - 33, 33, actual, 0);
+            assertArrayEquals(new byte[marker.length], actual);
+            disk.writeBlocksVerified(SECTORS - 33, 33, marker, 0);
+            VentoyPartitionInstaller.install(disk, layout, boot, core, uuid, 42, a, b, c, false, true, false);
+            disk.readBlocks(SECTORS - 33, 33, actual, 0);
+            assertArrayEquals(marker, actual);
+        }
+    }
+
+    @Test public void cancelledPartitionInstallationDoesNotWrite() throws IOException {
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            for (VentoyDiskLayout.Scheme scheme : VentoyDiskLayout.Scheme.values()) {
+                VentoyDiskLayout layout = VentoyDiskLayout.plan(scheme, SECTORS, 512, 0);
+                Thread.currentThread().interrupt();
+                try {
+                    assertThrows(IOException.class, () -> VentoyPartitionInstaller.install(disk, layout,
+                            new byte[512], new byte[2047 * 512], new byte[16], 42,
+                            UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), false, true));
+                } finally {
+                    Thread.interrupted();
+                }
+                assertEquals(0, image.writes);
+            }
+        }
+    }
+
     @Test public void mbrImage() throws IOException { exercise(VentoyDiskLayout.Scheme.MBR); }
     @Test public void gptImage() throws IOException { exercise(VentoyDiskLayout.Scheme.GPT); }
 }
