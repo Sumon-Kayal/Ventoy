@@ -37,31 +37,42 @@ final class VentoyInstaller {
         UUID diskGuid = UUID.randomUUID(), dataGuid = UUID.randomUUID(), efiGuid = UUID.randomUUID();
         byte[] expectedBoot = VentoyBootRegion.build(layout, boot, core, ventoyUuid,
                 signature, diskGuid, dataGuid, efiGuid, efiSystemType);
-        if (Thread.currentThread().isInterrupted()) throw new IOException("Installation cancelled");
+        checkCancellation();
         try {
             progress.stage("Invalidating previous partition table");
+            checkCancellation();
             disk.writeBlocksVerified(0, 1, new byte[512], 0);
+            checkCancellation();
             disk.writeBlocksVerified(layout.diskSectors - 33, 33, new byte[33 * 512], 0);
             progress.stage("Formatting Ventoy data partition");
+            checkCancellation();
             ExfatFormatter.format(disk, layout, upcaseBytes, "Ventoy", random.nextInt(), true);
             progress.stage("Installing VTOYEFI");
+            checkCancellation();
             VentoyEfiImage.install(disk, layout, efi, expectedEfi);
             progress.stage("Publishing partition and boot metadata");
+            checkCancellation();
             VentoyPartitionInstaller.install(disk, layout, boot, core, ventoyUuid,
                     signature, diskGuid, dataGuid, efiGuid, efiSystemType, true, false);
             progress.stage("Verifying boot metadata");
+            checkCancellation();
             verifyRegion(disk, 0, expectedBoot);
             if (scheme == VentoyDiskLayout.Scheme.GPT) {
                 VentoyGpt gpt = VentoyGpt.build(layout, diskGuid, dataGuid, efiGuid, boot, efiSystemType);
                 verifyRegion(disk, gpt.backupEntriesLba, gpt.entries);
                 verifyRegion(disk, gpt.backupHeaderLba, gpt.backupHeader);
             }
+            checkCancellation();
         } catch (IOException | RuntimeException e) {
             throw new IOException("Installation failed; USB disk may be partially modified: "
                     + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()), e);
         }
         progress.stage("Installation writes verified");
     }
+    private static void checkCancellation() throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new IOException("Installation cancelled");
+    }
+
     static void verifyRegion(ScsiBlockDevice disk, long first, byte[] expected)
             throws IOException {
         for (int offset = 0; offset < expected.length;) {
