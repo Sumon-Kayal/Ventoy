@@ -48,14 +48,29 @@ final class VentoyInstaller {
             progress.stage("Installing VTOYEFI");
             VentoyEfiImage.install(disk, layout, new ByteArrayInputStream(efi), expectedEfi);
             progress.stage("Verifying boot metadata");
-            byte[] actual = new byte[512];
-            disk.readBlocks(0, 1, actual, 0);
-            if (!java.util.Arrays.equals(actual, java.util.Arrays.copyOf(expectedBoot, 512)))
-                throw new IOException("Final boot sector verification failed");
+            verifyRegion(disk, 0, expectedBoot);
+            if (scheme == VentoyDiskLayout.Scheme.GPT) {
+                VentoyGpt gpt = VentoyGpt.build(layout, diskGuid, dataGuid, efiGuid, boot, efiSystemType);
+                verifyRegion(disk, gpt.backupEntriesLba, gpt.entries);
+                verifyRegion(disk, gpt.backupHeaderLba, gpt.backupHeader);
+            }
         } catch (IOException | RuntimeException e) {
             throw new IOException("Installation failed; USB disk may be partially modified: "
                     + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()), e);
         }
         progress.stage("Installation writes verified");
+    }
+    private static void verifyRegion(ScsiBlockDevice disk, long first, byte[] expected)
+            throws IOException {
+        for (int offset = 0; offset < expected.length;) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("Verification cancelled");
+            int bytes = Math.min(65536, expected.length - offset);
+            byte[] actual = new byte[bytes];
+            disk.readBlocks(first + offset / 512, bytes / 512, actual, 0);
+            for (int i = 0; i < bytes; i++)
+                if (actual[i] != expected[offset + i])
+                    throw new IOException("Final boot metadata mismatch at LBA " + (first + (offset + i) / 512));
+            offset += bytes;
+        }
     }
 }
