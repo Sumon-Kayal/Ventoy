@@ -1,0 +1,32 @@
+name: Android CodeQL
+
+on:
+  push:
+    branches: [android-release]
+  pull_request:
+    branches: [android-release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: java-kotlin
+          build-mode: none
+          queries: security-extended
+          config: |
+            paths:
+              - Android/app/src
+      - name: Analyze Android source
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:java-kotlin/android
