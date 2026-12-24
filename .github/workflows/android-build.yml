@@ -67,6 +67,11 @@ jobs:
           curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
             "https://github.com/ventoy/Ventoy/releases/download/v${VERSION}/ventoy-${VERSION}-linux.tar.gz" -o "$archive"
           python3 Android/tools/prepare_assets.py "$archive" --sha256 "$SHA256"
+      - name: Install independent exFAT checker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y exfatprogs
+          echo "VENTOY_FSCK_EXFAT=$(command -v fsck.exfat)" >> "$GITHUB_ENV"
       - name: Build and test
         working-directory: Android
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
