@@ -29,4 +29,27 @@
     <string name="inspecting_device">Requesting USB access and inspecting device…</string>
     <string name="inspection_complete">Inspection complete. No disk changes made.</string>
     <string name="inspection_failed">Inspection failed: %1$s</string>
+    <string name="install_options_title">Installation options (preview)</string>
+    <string name="install_preview_warning">Preview only. Installing Ventoy will erase data on the selected USB drive. Installation is not available in this build.</string>
+    <string name="partition_style">Partition style</string>
+    <string name="partition_mbr">MBR</string>
+    <string name="partition_gpt">GPT</string>
+    <string name="secure_boot_support">Secure Boot support</string>
+    <string name="install_action_unavailable">Install unavailable</string>
+    <string name="confirm_install_title">Confirm installation</string>
+    <string name="confirm_install_warning">Installing Ventoy will erase all data on this USB drive. Back up important files before continuing.</string>
+    <string name="confirm_device_details">%1$s (%2$04x:%3$04x)\nCapacity: %4$s</string>
+    <string name="confirm_acknowledgement">I understand that all data on this drive will be erased.</string>
+    <string name="confirm_preview">Preview only. Installation is disabled.</string>
+    <string name="operation_waiting">Waiting for operation engine</string>
+    <string name="operation_percent">%1$d%%</string>
+    <string name="operation_preview">Preview only. No operation has started. No data is being written.</string>
+    <string name="update_progress_title">Update progress</string>
+    <string name="install_progress_title">Installation progress</string>
+    <string name="settings">Settings</string>
+    <string name="appearance">Appearance</string>
+    <string name="theme_system">Follow system</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="usb_devices_changed">USB devices changed. Select a device to inspect.</string>
 </resources>
