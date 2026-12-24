@@ -22,6 +22,9 @@ public final class VentoyDeviceController implements AutoCloseable {
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean closed;
     private boolean busy;
+    private volatile boolean cancelInstall;
+    private volatile Thread installThread;
+    private boolean installing;
     private java.util.concurrent.Future<?> inspection;
 
     public VentoyDeviceController(Context context) {
@@ -165,11 +168,14 @@ public final class VentoyDeviceController implements AutoCloseable {
         }
         byte[] b = bootHash.clone(), c = coreHash.clone(), e = efiHash.clone(), u = upcase.clone();
         busy = true;
+        installing = true;
+        cancelInstall = false;
         try {
             inspection = worker.submit(() -> {
+                installThread = Thread.currentThread();
                 String error = null;
                 try {
-                    if (closed || Thread.currentThread().isInterrupted()
+                    if (closed || cancelInstall || Thread.currentThread().isInterrupted()
                             || !isAttached(device) || !devices.hasPermission(device))
                         throw new java.io.IOException("USB device unavailable");
                     try (UsbMassStorageTransport transport =
@@ -183,10 +189,14 @@ public final class VentoyDeviceController implements AutoCloseable {
                 } catch (Exception ex) {
                     error = ex.getMessage() == null ? "Installation failed" : ex.getMessage();
                 }
+                finally {
+                    installThread = null;
+                }
                 final String failure = error;
                 main.post(() -> {
                     if (closed) return;
                     busy = false;
+                    installing = false;
                     inspection = null;
                     if (failure != null) callback.onError(failure);
                     else if (!isAttached(device) || !devices.hasPermission(device))
@@ -196,8 +206,17 @@ public final class VentoyDeviceController implements AutoCloseable {
             });
         } catch (RuntimeException ex) {
             busy = false;
+            installing = false;
             callback.onError("Cannot schedule installation");
         }
+    }
+
+    // Keep the controller busy until the worker has actually closed the transport.
+    void cancelInstallation() {
+        if (!installing) return;
+        cancelInstall = true;
+        Thread running = installThread;
+        if (running != null) running.interrupt();
     }
 
     private boolean isAttached(UsbDevice device) {
