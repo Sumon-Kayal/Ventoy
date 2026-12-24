@@ -39,7 +39,9 @@ public final class PartitionTable {
             int type = sector[offset + 4] & 255;
             long first = Integer.toUnsignedLong(data.getInt(offset + 8));
             long count = Integer.toUnsignedLong(data.getInt(offset + 12));
-            if (type == 0 || count == 0) continue;
+            if (type == 0 && count == 0 && first == 0) continue;
+            if (type == 0 || count == 0)
+                throw new IOException("Inconsistent MBR partition entry");
             if (first == 0 || first >= device.getBlockCount() || count > device.getBlockCount() - first)
                 throw new IOException("Invalid MBR partition bounds");
             protective |= type == 0xee;
@@ -51,6 +53,16 @@ public final class PartitionTable {
             for (int i = 0; i < signature.length; i++)
                 if (sector[i] != signature[i]) throw new IOException("Missing GPT header signature");
             return new PartitionTable(Kind.GPT_CANDIDATE, entries);
+        }
+        // Protective and hybrid MBRs are validated by the GPT parser instead.
+        for (int i = 0; i < entries.size(); i++) {
+            Entry a = entries.get(i);
+            for (int j = i + 1; j < entries.size(); j++) {
+                Entry b = entries.get(j);
+                if (a.firstLba < b.firstLba + b.blockCount
+                        && b.firstLba < a.firstLba + a.blockCount)
+                    throw new IOException("Overlapping MBR partitions");
+            }
         }
         return new PartitionTable(Kind.MBR, entries);
     }
