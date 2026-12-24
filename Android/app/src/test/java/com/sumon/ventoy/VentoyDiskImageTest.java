@@ -126,6 +126,40 @@ public class VentoyDiskImageTest {
         }
     }
 
+    @Test public void partitionFormatAndEfiWithCanonicalFixture() throws Exception {
+        java.nio.file.Path fixture = java.nio.file.Paths.get("src/main/assets/ventoy/upcase.bin");
+        org.junit.Assume.assumeTrue("Canonical upcase fixture not packaged", Files.isRegularFile(fixture));
+        byte[] upcase = Files.readAllBytes(fixture);
+        new ExfatUpcase(upcase);
+        for (VentoyDiskLayout.Scheme scheme : VentoyDiskLayout.Scheme.values()) {
+            try (Image image = new Image()) {
+                ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+                VentoyDiskLayout layout = VentoyDiskLayout.plan(scheme, SECTORS, 512, 0);
+                byte[] boot = new byte[512], core = new byte[2047 * 512];
+                UUID a = UUID.randomUUID(), b = UUID.randomUUID(), c = UUID.randomUUID();
+                VentoyPartitionInstaller.install(disk, layout, boot, core, new byte[16],
+                        42, a, b, c, false, true);
+                ExfatFormatter.format(disk, layout, upcase, "Ventoy", 42, true);
+                byte[] efi = new byte[32 * 1024 * 1024];
+                efi[510] = 0x55;
+                efi[511] = (byte) 0xaa;
+                byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(efi);
+                VentoyEfiImage.install(disk, layout, new ByteArrayInputStream(efi), hash);
+                byte[] sector = new byte[512];
+                disk.readBlocks(layout.dataStart, 1, sector, 0);
+                assertEquals("EXFAT   ", new String(sector, 3, 8, java.nio.charset.StandardCharsets.US_ASCII));
+                ExfatLayout exfat = ExfatLayout.plan(layout.dataStart, layout.dataSectors);
+                ExfatFat fat = new ExfatFat(exfat, upcase.length);
+                byte[] table = new byte[((upcase.length + 511) / 512) * 512];
+                disk.readBlocks(layout.dataStart + exfat.clusterHeapOffset
+                        + (fat.upcaseStart - 2) * exfat.sectorsPerCluster, table.length / 512, table, 0);
+                assertArrayEquals(upcase, java.util.Arrays.copyOf(table, upcase.length));
+                disk.readBlocks(layout.efiStart, 1, sector, 0);
+                assertArrayEquals(java.util.Arrays.copyOf(efi, 512), sector);
+            }
+        }
+    }
+
     @Test public void mbrImage() throws IOException { exercise(VentoyDiskLayout.Scheme.MBR); }
     @Test public void gptImage() throws IOException { exercise(VentoyDiskLayout.Scheme.GPT); }
 }
