@@ -58,38 +58,38 @@ public class MainActivity extends Activity {
                     pad + insets.getSystemWindowInsetBottom());
             return insets.consumeSystemWindowInsets();
         });
-        text(layout, "Ventoy for Android", 26);
-        text(layout, "Development preview • Read-only", 14);
-        text(layout, "USB storage", 20);
-        refresh = button(layout, "Refresh USB devices");
+        text(layout, getString(R.string.screen_title), 26);
+        text(layout, getString(R.string.preview_label), 14);
+        text(layout, getString(R.string.usb_storage), 20);
+        refresh = button(layout, getString(R.string.refresh_devices));
         refresh.setOnClickListener(v -> refreshDevices());
         deviceList = new LinearLayout(this);
         deviceList.setOrientation(LinearLayout.VERTICAL);
         layout.addView(deviceList);
-        selection = text(layout, "Selected device: None", 16);
-        inspectButton = button(layout, "Inspect selected device");
+        selection = text(layout, getString(R.string.selected_none), 16);
+        inspectButton = button(layout, getString(R.string.inspect_device));
         inspectButton.setEnabled(false);
         inspectButton.setOnClickListener(v -> { if (selected != null) inspect(selected); });
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true);
         progress.setVisibility(View.GONE);
         layout.addView(progress);
-        text(layout, "Device information", 20);
-        capacity = text(layout, "Capacity: —", 16);
-        partition = text(layout, "Partition style: —", 16);
-        ventoy = text(layout, "Ventoy: —", 16);
-        text(layout, "Operations", 20);
-        Button install = button(layout, "Install Ventoy (not available)");
+        text(layout, getString(R.string.device_information), 20);
+        capacity = text(layout, getString(R.string.capacity_unknown), 16);
+        partition = text(layout, getString(R.string.partition_unknown), 16);
+        ventoy = text(layout, getString(R.string.ventoy_unknown), 16);
+        text(layout, getString(R.string.operations), 20);
+        Button install = button(layout, getString(R.string.install_unavailable));
         install.setEnabled(false);
-        Button update = button(layout, "Update Ventoy (not available)");
+        Button update = button(layout, getString(R.string.update_unavailable));
         update.setEnabled(false);
-        text(layout, "Installation and update are disabled until the disk-writing engine is implemented and tested.", 14);
-        status = text(layout, "Connect a USB storage device using OTG.", 16);
+        text(layout, getString(R.string.operations_disabled), 14);
+        status = text(layout, getString(R.string.connect_usb), 16);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        button(layout, "About").setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("Ventoy for Android")
-                .setMessage("0.1.0-dev\nDevelopment preview. USB inspection only. No disk changes are supported.")
-                .setPositiveButton("OK", null).show());
+        button(layout, getString(R.string.about)).setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.screen_title))
+                .setMessage(getString(R.string.about_message, "0.1.0-dev"))
+                .setPositiveButton(android.R.string.ok, null).show());
         setContentView(scroll);
     }
 
@@ -99,9 +99,9 @@ public class MainActivity extends Activity {
     }
 
     private void clearDetails() {
-        capacity.setText("Capacity: —");
-        partition.setText("Partition style: —");
-        ventoy.setText("Ventoy: —");
+        capacity.setText(getString(R.string.capacity_unknown));
+        partition.setText(getString(R.string.partition_unknown));
+        ventoy.setText(getString(R.string.ventoy_unknown));
     }
 
     private String label(UsbDevice device) {
@@ -126,20 +126,20 @@ public class MainActivity extends Activity {
             radio.setOnClickListener(v -> {
                 if (!device.equals(selected)) clearDetails();
                 selected = device;
-                selection.setText("Selected device: " + label(device));
+                selection.setText(getString(R.string.selected_device, label(device)));
                 inspectButton.setEnabled(true);
-                status.setText("Ready to inspect.");
+                status.setText(getString(R.string.ready_to_inspect));
             });
             if (device.equals(previous)) {
                 selected = device;
                 group.check(radio.getId());
             }
         }
-        if (devices.isEmpty()) text(deviceList, "No compatible USB storage detected.", 16);
+        if (devices.isEmpty()) text(deviceList, getString(R.string.no_compatible_usb), 16);
         if (selected == null) {
             clearDetails();
-            selection.setText("Selected device: None");
-            status.setText(devices.isEmpty() ? "Connect a compatible USB OTG drive." : "Select a USB device.");
+            selection.setText(getString(R.string.selected_none));
+            status.setText(devices.isEmpty() ? getString(R.string.connect_compatible_usb) : getString(R.string.select_device));
         }
         inspectButton.setEnabled(selected != null);
     }
@@ -153,19 +153,19 @@ public class MainActivity extends Activity {
         for (int i = 0; i < group.getChildCount(); i++) group.getChildAt(i).setEnabled(false);
         clearDetails();
         progress.setVisibility(View.VISIBLE);
-        status.setText("Requesting USB access and inspecting device…");
+        status.setText(getString(R.string.inspecting_device));
         controller.inspect(device, new VentoyDeviceController.Callback() {
             @Override public void onSuccess(VentoyDeviceInspector.Result result) {
                 if (destroyed) return;
-                capacity.setText("Capacity: " + Formatter.formatFileSize(MainActivity.this, result.capacityBytes));
-                partition.setText("Partition style: " + result.partitionStyle);
-                ventoy.setText("Ventoy: " + result.status);
-                status.setText("Inspection complete. No disk changes made.");
+                capacity.setText(getString(R.string.capacity_value, Formatter.formatFileSize(MainActivity.this, result.capacityBytes)));
+                partition.setText(getString(R.string.partition_value, result.partitionStyle));
+                ventoy.setText(getString(R.string.ventoy_value, result.status));
+                status.setText(getString(R.string.inspection_complete));
                 finishInspection();
             }
             @Override public void onError(String message) {
                 if (destroyed) return;
-                status.setText("Inspection failed: " + message);
+                status.setText(getString(R.string.inspection_failed, message));
                 finishInspection();
             }
         });
