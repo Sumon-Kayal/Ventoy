@@ -76,30 +76,35 @@ public final class ScsiBlockDevice {
             try {
                 return transport.readCommand(cdb, length);
             } catch (UsbMassStorageTransport.CommandFailedException failure) {
-                byte[] sense;
-                try {
-                    sense = transport.readCommand(new byte[]{0x03, 0, 0, 0, 18, 0}, 18);
-                } catch (IOException senseFailure) {
-                    failure.addSuppressed(senseFailure);
-                    throw failure;
-                }
-                int format = sense.length == 0 ? 0 : sense[0] & 0x7f;
-                int key, asc, ascq;
-                if ((format == 0x70 || format == 0x71) && sense.length >= 14) {
-                    key = sense[2] & 0x0f;
-                    asc = sense[12] & 0xff;
-                    ascq = sense[13] & 0xff;
-                } else if ((format == 0x72 || format == 0x73) && sense.length >= 4) {
-                    key = sense[1] & 0x0f;
-                    asc = sense[2] & 0xff;
-                    ascq = sense[3] & 0xff;
-                } else {
-                    throw new IOException("SCSI command failed; invalid sense response", failure);
-                }
-                throw new IOException(String.format(java.util.Locale.ROOT,
-                        "SCSI failure: key=%02x ASC=%02x ASCQ=%02x", key, asc, ascq), failure);
+                throw describeFailure(failure);
             }
         }
+    }
+
+    // Called while holding commandLock so sense belongs to the failed command.
+    private IOException describeFailure(UsbMassStorageTransport.CommandFailedException failure) {
+        byte[] sense;
+        try {
+            sense = transport.readCommand(new byte[]{0x03, 0, 0, 0, 18, 0}, 18);
+        } catch (IOException senseFailure) {
+            failure.addSuppressed(senseFailure);
+            return failure;
+        }
+        int format = sense.length == 0 ? 0 : sense[0] & 0x7f;
+        int key, asc, ascq;
+        if ((format == 0x70 || format == 0x71) && sense.length >= 14) {
+            key = sense[2] & 0x0f;
+            asc = sense[12] & 0xff;
+            ascq = sense[13] & 0xff;
+        } else if ((format == 0x72 || format == 0x73) && sense.length >= 4) {
+            key = sense[1] & 0x0f;
+            asc = sense[2] & 0xff;
+            ascq = sense[3] & 0xff;
+        } else {
+            return new IOException("SCSI command failed; invalid sense response", failure);
+        }
+        return new IOException(String.format(java.util.Locale.ROOT,
+                "SCSI failure: key=%02x ASC=%02x ASCQ=%02x", key, asc, ascq), failure);
     }
 
     public long getBlockCount() { return blockCount; }
@@ -190,7 +195,9 @@ public final class ScsiBlockDevice {
                     writer.writeCommand(cdb.array(), payload);
                 } catch (IOException failure) {
                     throw new IOException("Write failed at LBA " + first
-                            + "; disk contents may have changed", failure);
+                            + "; disk contents may have changed",
+                            failure instanceof UsbMassStorageTransport.CommandFailedException
+                                    ? describeFailure((UsbMassStorageTransport.CommandFailedException) failure) : failure);
                 }
                 first += chunk;
                 count -= chunk;
@@ -199,7 +206,9 @@ public final class ScsiBlockDevice {
             try {
                 writer.synchronizeCache();
             } catch (IOException failure) {
-                throw new IOException("Cache synchronization failed; write durability unknown", failure);
+                throw new IOException("Cache synchronization failed; write durability unknown",
+                        failure instanceof UsbMassStorageTransport.CommandFailedException
+                                ? describeFailure((UsbMassStorageTransport.CommandFailedException) failure) : failure);
             }
         }
     }
