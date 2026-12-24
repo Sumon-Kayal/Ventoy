@@ -13,15 +13,60 @@ public final class ScsiBlockDevice {
         this.transport = java.util.Objects.requireNonNull(transport);
         byte[] cdb = new byte[10];
         cdb[0] = 0x25;
-        byte[] capacity = transport.readCommand(cdb, 8);
+        byte[] capacity = readCommand(cdb, 8);
         if (capacity.length != 8) throw new IOException("Incomplete READ CAPACITY response");
         ByteBuffer data = ByteBuffer.wrap(capacity).order(ByteOrder.BIG_ENDIAN);
         long last = Integer.toUnsignedLong(data.getInt());
-        if (last == 0xffffffffL) throw new IOException("READ CAPACITY(16) required");
+        int size = data.getInt();
+        if (last == 0xffffffffL) {
+            ByteBuffer extended = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN);
+            extended.put((byte) 0x9e).put((byte) 0x10);
+            extended.putInt(10, 32);
+            byte[] response = readCommand(extended.array(), 32);
+            if (response.length < 12) throw new IOException("Incomplete READ CAPACITY(16) response");
+            ByteBuffer large = ByteBuffer.wrap(response).order(ByteOrder.BIG_ENDIAN);
+            last = large.getLong();
+            size = large.getInt();
+        }
+        if (last < 0 || last == Long.MAX_VALUE)
+            throw new IOException("Unsupported unsigned disk capacity");
         blockCount = last + 1;
-        blockSize = data.getInt();
+        blockSize = size;
         if (blockSize < 512 || blockSize > 16384 || (blockSize & (blockSize - 1)) != 0)
             throw new IOException("Unsupported logical block size");
+        if (blockCount > Long.MAX_VALUE / blockSize)
+            throw new IOException("Disk capacity exceeds supported range");
+    }
+
+    private byte[] readCommand(byte[] cdb, int length) throws IOException {
+        synchronized (transport) {
+            try {
+                return transport.readCommand(cdb, length);
+            } catch (UsbMassStorageTransport.CommandFailedException failure) {
+                byte[] sense;
+                try {
+                    sense = transport.readCommand(new byte[]{0x03, 0, 0, 0, 18, 0}, 18);
+                } catch (IOException senseFailure) {
+                    failure.addSuppressed(senseFailure);
+                    throw failure;
+                }
+                int format = sense.length == 0 ? 0 : sense[0] & 0x7f;
+                int key, asc, ascq;
+                if ((format == 0x70 || format == 0x71) && sense.length >= 14) {
+                    key = sense[2] & 0x0f;
+                    asc = sense[12] & 0xff;
+                    ascq = sense[13] & 0xff;
+                } else if ((format == 0x72 || format == 0x73) && sense.length >= 4) {
+                    key = sense[1] & 0x0f;
+                    asc = sense[2] & 0xff;
+                    ascq = sense[3] & 0xff;
+                } else {
+                    throw new IOException("SCSI command failed; invalid sense response", failure);
+                }
+                throw new IOException(String.format(java.util.Locale.ROOT,
+                        "SCSI failure: key=%02x ASC=%02x ASCQ=%02x", key, asc, ascq), failure);
+            }
+        }
     }
 
     public long getBlockCount() { return blockCount; }
@@ -37,11 +82,17 @@ public final class ScsiBlockDevice {
         int maxBlocks = 16384 / blockSize;
         while (count > 0) {
             int chunk = Math.min(count, maxBlocks);
-            ByteBuffer cdb = ByteBuffer.allocate(10).order(ByteOrder.BIG_ENDIAN);
-            cdb.put((byte) 0x28).put((byte) 0).putInt((int) first)
-                    .put((byte) 0).putShort((short) chunk).put((byte) 0);
+            boolean extended = first > 0xffffffffL || chunk - 1L > 0xffffffffL - first;
+            ByteBuffer cdb = ByteBuffer.allocate(extended ? 16 : 10).order(ByteOrder.BIG_ENDIAN);
+            if (extended) {
+                cdb.put((byte) 0x88).put((byte) 0).putLong(first)
+                        .putInt(chunk).put((byte) 0).put((byte) 0);
+            } else {
+                cdb.put((byte) 0x28).put((byte) 0).putInt((int) first)
+                        .put((byte) 0).putShort((short) chunk).put((byte) 0);
+            }
             int bytes = chunk * blockSize;
-            byte[] data = transport.readCommand(cdb.array(), bytes);
+            byte[] data = readCommand(cdb.array(), bytes);
             if (data.length != bytes) throw new IOException("Incomplete block read");
             System.arraycopy(data, 0, destination, offset, bytes);
             first += chunk;
