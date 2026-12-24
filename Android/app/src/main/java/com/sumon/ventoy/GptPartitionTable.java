@@ -1,0 +1,76 @@
+package com.sumon.ventoy;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.zip.CRC32;
+
+public final class GptPartitionTable {
+    public static final class Entry {
+        public final long firstLba, lastLba;
+        public final String name;
+        private Entry(long first, long last, String name) {
+            firstLba = first; lastLba = last; this.name = name;
+        }
+    }
+
+    public static List<Entry> read(ScsiBlockDevice device) throws IOException {
+        int size = device.getBlockSize();
+        if (device.getBlockCount() < 3) throw new IOException("Device too small");
+        byte[] header = new byte[size];
+        device.readBlocks(1, 1, header, 0);
+        if (!"EFI PART".equals(new String(header, 0, 8, StandardCharsets.US_ASCII)))
+            throw new IOException("Invalid GPT signature");
+        ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
+        int headerSize = h.getInt(12);
+        if (headerSize < 92 || headerSize > size) throw new IOException("Invalid GPT header size");
+        long expected = Integer.toUnsignedLong(h.getInt(16));
+        h.putInt(16, 0);
+        if (crc(header, headerSize) != expected) throw new IOException("GPT header CRC mismatch");
+        long current = h.getLong(24), backup = h.getLong(32);
+        long first = h.getLong(40), last = h.getLong(48), table = h.getLong(72);
+        long count = Integer.toUnsignedLong(h.getInt(80));
+        long entrySize = Integer.toUnsignedLong(h.getInt(84));
+        if (current != 1 || backup != device.getBlockCount() - 1 || first < 2
+                || last < first || last >= backup || table < 2 || table >= first
+                || count == 0 || entrySize < 128 || entrySize > 4096
+                || (entrySize & (entrySize - 1)) != 0 || count > 16777216L / entrySize)
+            throw new IOException("Invalid or unsupported GPT geometry");
+        int bytes = (int)(count * entrySize);
+        int blocks = (bytes + size - 1) / size;
+        if (blocks > first - table) throw new IOException("GPT table overlaps usable area");
+        byte[] raw = new byte[blocks * size];
+        device.readBlocks(table, blocks, raw, 0);
+        if (crc(raw, bytes) != Integer.toUnsignedLong(h.getInt(88)))
+            throw new IOException("GPT entry CRC mismatch");
+        ByteBuffer entries = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        List<Entry> result = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            int offset = (int)(i * entrySize);
+            if (entries.getLong(offset) == 0 && entries.getLong(offset + 8) == 0) continue;
+            long start = entries.getLong(offset + 32), end = entries.getLong(offset + 40);
+            if (start < first || end < start || end > last)
+                throw new IOException("Invalid GPT partition bounds");
+            String name = new String(raw, offset + 56, 72, StandardCharsets.UTF_16LE);
+            int nul = name.indexOf(0);
+            if (nul >= 0) name = name.substring(0, nul);
+            result.add(new Entry(start, end, name));
+        }
+        List<Entry> sorted = new ArrayList<>(result);
+        sorted.sort(java.util.Comparator.comparingLong(e -> e.firstLba));
+        for (int i = 1; i < sorted.size(); i++)
+            if (sorted.get(i).firstLba <= sorted.get(i - 1).lastLba)
+                throw new IOException("Overlapping GPT partitions");
+        return Collections.unmodifiableList(result);
+    }
+
+    private static long crc(byte[] data, int length) {
+        CRC32 crc = new CRC32();
+        crc.update(data, 0, length);
+        return crc.getValue();
+    }
+}
