@@ -372,6 +372,27 @@ public class VentoyDiskImageTest {
     @Test public void mbrImage() throws IOException { exercise(VentoyDiskLayout.Scheme.MBR); }
     @Test public void gptImage() throws IOException { exercise(VentoyDiskLayout.Scheme.GPT); }
 
+    @Test public void cancellationDuringFinalVerificationReadIsReported() throws IOException {
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            byte[] expected = new byte[512];
+            image.interruptAfterReadLba = SECTORS - 1;
+            image.interruptAfterReadLength = expected.length;
+            try {
+                IOException failure = assertThrows(IOException.class,
+                        () -> VentoyInstaller.verifyRegion(disk, SECTORS - 1, expected));
+                assertEquals("Verification cancelled", failure.getMessage());
+                assertTrue(Thread.currentThread().isInterrupted());
+            } finally {
+                Thread.interrupted();
+                image.interruptAfterReadLba = -1;
+            }
+            assertEquals(0, image.writes);
+            VentoyInstaller.verifyRegion(disk, SECTORS - 1, expected);
+            assertEquals(0, image.writes);
+        }
+    }
+
     @Test public void cancelledFinalVerificationCanBeRetried() throws IOException {
         try (Image image = new Image()) {
             ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
