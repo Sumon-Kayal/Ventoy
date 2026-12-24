@@ -10,13 +10,15 @@ import org.json.JSONException;
 
 /** Reads checksums packaged with the APK; authenticity depends on the trusted build. */
 final class VentoyAssetManifest {
-    private final byte[] boot, core, efi;
-    private VentoyAssetManifest(byte[] boot, byte[] core, byte[] efi) {
-        this.boot = boot; this.core = core; this.efi = efi;
+    private final byte[] boot, core, efi, upcase;
+    private VentoyAssetManifest(byte[] boot, byte[] core, byte[] efi, byte[] upcase) {
+        this.boot = boot; this.core = core; this.efi = efi; this.upcase = upcase;
     }
     byte[] bootHash() { return boot.clone(); }
     byte[] coreHash() { return core.clone(); }
     byte[] efiHash() { return efi.clone(); }
+
+    byte[] upcaseHash() { return upcase.clone(); }
 
     static VentoyAssetManifest load(AssetManager assets) throws IOException {
         try (InputStream in = assets.open("ventoy/manifest.json")) {
@@ -33,7 +35,8 @@ final class VentoyAssetManifest {
             JSONObject entries = manifest.getJSONObject("assets");
             return new VentoyAssetManifest(hash(entries, "boot.img", 512),
                     hash(entries, "core.img.xz", 2047 * 512),
-                    hash(entries, "ventoy.disk.img.xz", 32 * 1024 * 1024));
+                    hash(entries, "ventoy.disk.img.xz", 32 * 1024 * 1024),
+                    hash(entries, "upcase.bin", 5836));
         } catch (JSONException | IllegalArgumentException e) {
             throw new IOException("Invalid Ventoy asset manifest", e);
         }
