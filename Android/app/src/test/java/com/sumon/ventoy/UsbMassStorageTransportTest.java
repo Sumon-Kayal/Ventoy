@@ -14,22 +14,23 @@ public class UsbMassStorageTransportTest {
         final ArrayDeque<byte[]> replies = new ArrayDeque<>();
         final List<String> events = new ArrayList<>();
         byte[] cbw;
-        boolean failOut, failReset;
+        boolean failOut, failReset, disconnected;
         public int bulkOut(byte[] data, int length, int timeout) {
             events.add("out");
             cbw = data.clone();
-            return failOut ? -1 : length;
+            return failOut || disconnected ? -1 : length;
         }
         public int bulkIn(byte[] data, int length, int timeout) {
             events.add("in");
+            if (disconnected) return -1;
             byte[] reply = replies.remove();
             if (reply.length == 0) return -1;
             assertTrue(reply.length <= length);
             System.arraycopy(reply, 0, data, 0, reply.length);
             return reply.length;
         }
-        public int reset(int timeout) { events.add("reset"); return failReset ? -1 : 0; }
-        public int clearHalt(boolean input, int timeout) { events.add(input ? "clearIn" : "clearOut"); return 0; }
+        public int reset(int timeout) { events.add("reset"); return failReset || disconnected ? -1 : 0; }
+        public int clearHalt(boolean input, int timeout) { events.add(input ? "clearIn" : "clearOut"); return disconnected ? -1 : 0; }
         public void close() { events.add("close"); }
         void status(int tag, int residue, int code) {
             replies.add(ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
@@ -137,5 +138,20 @@ public class UsbMassStorageTransportTest {
             assertThrows(IllegalArgumentException.class, () -> t.readCommand(null, 0));
             assertTrue(f.events.isEmpty());
         }
+    }
+
+    @Test public void disconnectedTransportCannotBeReused() throws IOException {
+        Fake f = new Fake();
+        f.status(1, 0, 0);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            t.readCommand(ready(), 0);
+            f.disconnected = true;
+            assertThrows(IOException.class, () -> t.readCommand(inquiry(), 4));
+            assertTrue(f.events.contains("close"));
+            int events = f.events.size();
+            assertThrows(IOException.class, () -> t.readCommand(ready(), 0));
+            assertEquals(events, f.events.size());
+        }
+        assertEquals(1, java.util.Collections.frequency(f.events, "close"));
     }
 }
