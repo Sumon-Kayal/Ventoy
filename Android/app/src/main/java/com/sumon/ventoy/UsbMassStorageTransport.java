@@ -16,6 +16,7 @@ public final class UsbMassStorageTransport implements AutoCloseable {
 
     private final BotIo io;
     private final boolean writesEnabled;
+    private final int maxLun;
     private int tag;
     private boolean closed;
     private static final int TIMEOUT = 5000;
@@ -37,6 +38,22 @@ public final class UsbMassStorageTransport implements AutoCloseable {
             connection.close();
             throw new IOException("USB interface is busy");
         }
+        byte[] lunResponse = new byte[1];
+        int reportedMaxLun;
+        try {
+            int result = connection.controlTransfer(0xa1, 0xfe, 0, iface.getId(),
+                    lunResponse, lunResponse.length, TIMEOUT);
+            // BOT permits a stalled GET MAX LUN on single-LUN devices.
+            if (result < 0) reportedMaxLun = 0;
+            else if (result == 1 && (lunResponse[0] & 0xff) <= 15)
+                reportedMaxLun = lunResponse[0] & 0xff;
+            else throw new IOException("Invalid GET MAX LUN response");
+        } catch (IOException | RuntimeException failure) {
+            try { connection.releaseInterface(iface); }
+            finally { connection.close(); }
+            throw failure;
+        }
+        maxLun = reportedMaxLun;
         io = new BotIo() {
             public int bulkOut(byte[] data, int length, int timeout) {
                 return connection.bulkTransfer(out, data, length, timeout);
@@ -66,8 +83,12 @@ public final class UsbMassStorageTransport implements AutoCloseable {
 
     UsbMassStorageTransport(BotIo io, boolean writesEnabled) {
         this.io = java.util.Objects.requireNonNull(io);
+        this.maxLun = 0;
         this.writesEnabled = writesEnabled;
     }
+
+    // Commands remain restricted to LUN 0 until device selection supports LUNs.
+    public int getMaxLun() { return maxLun; }
 
     public synchronized byte[] readCommand(byte[] cdb, int length) throws IOException {
         if (closed) throw new IOException("Transport closed");
