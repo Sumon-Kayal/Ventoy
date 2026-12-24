@@ -282,7 +282,7 @@ public class MainActivity extends Activity {
             status.setText("Cannot record installation safety state");
             return;
         }
-        liveInstallation = new OperationProgressDialog.Live(this);
+        liveInstallation = new OperationProgressDialog.Live(this, controller::cancelInstallation);
         controller.install(device, bytes, scheme, reserve, assets, manifest.bootHash(),
                 manifest.coreHash(), manifest.efiHash(), upcase, false, true,
                 new VentoyDeviceController.InstallCallback() {
