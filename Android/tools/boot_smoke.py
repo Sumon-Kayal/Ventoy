@@ -17,14 +17,17 @@ def main():
     if not args.image.is_file() or args.image.stat().st_size < 64 * 1024 * 1024:
         parser.error("Expected a regular disk image of at least 64 MiB")
     if not 1 <= args.timeout <= 600:
-        parser.error("Timeout must be 1–600 seconds")
+        parser.error("Timeout must be 1-600 seconds")
+    executable = shutil.which("qemu-system-x86_64")
+    if executable is None:
+        parser.error("qemu-system-x86_64 is required")
     with tempfile.TemporaryDirectory(prefix="ventoy-qemu-") as tmp:
         # Copy to a controlled filename; never expose a host block device.
         image = Path(tmp) / "disk.img"
         shutil.copyfile(args.image, image)
-        command = ["qemu-system-x86_64", "-machine", "q35,accel=tcg",
+        command = [str(Path(executable).resolve()), "-machine", "q35,accel=tcg",
                    "-m", "1024", "-nic", "none", "-snapshot",
-                   "-drive", f"file={image},format=raw,if=none,id=stick",
+                   "-drive", f"file={image.name},format=raw,if=none,id=stick",
                    "-device", "qemu-xhci", "-device", "usb-storage,drive=stick,bootindex=1",
                    "-no-reboot"]
         if args.firmware == "uefi":
@@ -34,11 +37,11 @@ def main():
             variables = Path(tmp) / "vars.fd"
             shutil.copyfile(args.ovmf_code, code)
             shutil.copyfile(args.ovmf_vars, variables)
-            command += ["-drive", f"if=pflash,format=raw,readonly=on,file={code}",
-                        "-drive", f"if=pflash,format=raw,file={variables}"]
+            command += ["-drive", f"if=pflash,format=raw,readonly=on,file={code.name}",
+                        "-drive", f"if=pflash,format=raw,file={variables.name}"]
         print("Observe the Ventoy menu in the QEMU window; timeout is not a pass.", flush=True)
         try:
-            result = subprocess.run(command, timeout=args.timeout, check=False)
+            result = subprocess.run(command, cwd=tmp, timeout=args.timeout, check=False, shell=False)
             print("QEMU exited:", result.returncode, "; boot result requires visual confirmation.")
             return result.returncode
         except subprocess.TimeoutExpired:
