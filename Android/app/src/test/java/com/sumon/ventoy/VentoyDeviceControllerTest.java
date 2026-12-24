@@ -99,4 +99,37 @@ public class VentoyDeviceControllerTest {
             assertEquals(3, errors.size());
         }
     }
+
+    @Test public void detachDuringPermissionRequestReleasesBusyState() {
+        android.app.Application app = RuntimeEnvironment.getApplication();
+        android.hardware.usb.UsbDevice device =
+                org.robolectric.util.ReflectionHelpers.newInstance(android.hardware.usb.UsbDevice.class);
+        org.robolectric.util.ReflectionHelpers.setField(device, "mName", "/dev/bus/usb/001/003");
+        org.robolectric.util.ReflectionHelpers.setField(device, "mConfigurations",
+                new android.hardware.usb.UsbConfiguration[0]);
+        android.hardware.usb.UsbManager manager =
+                app.getSystemService(android.hardware.usb.UsbManager.class);
+        org.robolectric.Shadows.shadowOf(manager).addOrUpdateUsbDevice(device, false);
+        java.util.List<String> errors = new java.util.ArrayList<>();
+        VentoyDeviceController.Callback callback = new VentoyDeviceController.Callback() {
+            public void onSuccess(VentoyDeviceInspector.Result result) { fail("Unexpected success"); }
+            public void onError(String message) { errors.add(message); }
+        };
+        try (VentoyDeviceController controller = new VentoyDeviceController(app)) {
+            controller.inspect(device, callback);
+            assertTrue(errors.isEmpty());
+            org.robolectric.Shadows.shadowOf(manager).removeUsbDevice(device);
+            app.sendBroadcast(new android.content.Intent(
+                    android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED)
+                    .putExtra(android.hardware.usb.UsbManager.EXTRA_DEVICE, device));
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(java.util.Collections.singletonList("USB device disconnected"), errors);
+            controller.inspect(device, callback);
+            assertEquals(2, errors.size());
+            assertEquals("USB device disconnected", errors.get(1));
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(120, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(2, errors.size());
+        }
+    }
 }
