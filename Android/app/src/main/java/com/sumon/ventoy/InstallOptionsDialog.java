@@ -20,34 +20,34 @@ public final class InstallOptionsDialog {
         int padding = Math.round(24 * activity.getResources().getDisplayMetrics().density);
         content.setPadding(padding, padding, padding, padding);
         TextView warning = new TextView(activity);
-        warning.setText("Preview only. Installing Ventoy will erase data on the selected USB drive. Installation is not available in this build.");
+        warning.setText(R.string.install_preview_warning);
         content.addView(warning);
         TextView heading = new TextView(activity);
-        heading.setText("Partition style");
+        heading.setText(R.string.partition_style);
         content.addView(heading);
         RadioGroup styles = new RadioGroup(activity);
         styles.setOrientation(RadioGroup.VERTICAL);
         RadioButton mbr = new RadioButton(activity);
         mbr.setId(View.generateViewId());
-        mbr.setText("MBR");
+        mbr.setText(R.string.partition_mbr);
         styles.addView(mbr);
         RadioButton gpt = new RadioButton(activity);
         gpt.setId(View.generateViewId());
-        gpt.setText("GPT");
+        gpt.setText(R.string.partition_gpt);
         styles.addView(gpt);
         styles.check(mbr.getId());
         content.addView(styles);
         CheckBox secureBoot = new CheckBox(activity);
-        secureBoot.setText("Secure Boot support");
+        secureBoot.setText(R.string.secure_boot_support);
         secureBoot.setChecked(true);
         content.addView(secureBoot);
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(content);
         AlertDialog dialog = new AlertDialog.Builder(activity)
-                .setTitle("Installation options (preview)")
+                .setTitle(R.string.install_options_title)
                 .setView(scroll)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton("Install unavailable", null)
+                .setPositiveButton(R.string.install_action_unavailable, null)
                 .create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
