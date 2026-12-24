@@ -6,7 +6,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 
-/** Stores the user's theme preference; application integration is separate. */
+/** Stores and applies the user's theme preference through MainActivity. */
 public final class SettingsDialog {
     private static final String PREFS = "ventoy_settings";
     private static final String THEME = "theme";
@@ -15,8 +15,9 @@ public final class SettingsDialog {
     private SettingsDialog() {}
 
     public static String getThemePreference(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        String value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString(THEME, "system");
+        return "light".equals(value) || "dark".equals(value) ? value : "system";
     }
 
     public static Context themedContext(Context context) {
@@ -44,7 +45,8 @@ public final class SettingsDialog {
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
                     String value = VALUES[pending[0]];
-                    if (!value.equals(current)) {
+                    if (!value.equals(current) && !activity.isFinishing()
+                            && !activity.isDestroyed()) {
                         prefs.edit().putString(THEME, value).apply();
                         activity.recreate();
                     }
