@@ -162,4 +162,37 @@ public class VentoyDeviceControllerTest {
             }
         }
     }
+
+    @Test public void cancellationInterruptsWorkerWithoutReleasingBusyState() throws Exception {
+        try (VentoyDeviceController controller =
+                     new VentoyDeviceController(RuntimeEnvironment.getApplication())) {
+            java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch interrupted = new java.util.concurrent.CountDownLatch(1);
+            Thread worker = new Thread(() -> {
+                started.countDown();
+                try {
+                    new java.util.concurrent.CountDownLatch(1).await();
+                } catch (InterruptedException expected) {
+                    interrupted.countDown();
+                }
+            });
+            worker.setDaemon(true);
+            worker.start();
+            try {
+                assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                org.robolectric.util.ReflectionHelpers.setField(controller, "busy", true);
+                org.robolectric.util.ReflectionHelpers.setField(controller, "installing", true);
+                org.robolectric.util.ReflectionHelpers.setField(controller, "installThread", worker);
+                controller.cancelInstallation();
+                assertTrue(interrupted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals(Boolean.TRUE, org.robolectric.util.ReflectionHelpers.getField(controller, "cancelInstall"));
+                assertEquals(Boolean.TRUE, org.robolectric.util.ReflectionHelpers.getField(controller, "busy"));
+                assertEquals(Boolean.TRUE, org.robolectric.util.ReflectionHelpers.getField(controller, "installing"));
+            } finally {
+                worker.interrupt();
+                worker.join(5000);
+                org.robolectric.util.ReflectionHelpers.setField(controller, "installThread", null);
+            }
+        }
+    }
 }
