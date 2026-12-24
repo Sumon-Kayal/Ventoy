@@ -127,9 +127,16 @@ public class VentoyDiskImageTest {
     }
 
     @Test public void partitionFormatAndEfiWithCanonicalFixture() throws Exception {
-        java.nio.file.Path fixture = java.nio.file.Paths.get("src/main/assets/ventoy/upcase.bin");
-        org.junit.Assume.assumeTrue("Canonical upcase fixture not packaged", Files.isRegularFile(fixture));
-        byte[] upcase = Files.readAllBytes(fixture);
+        byte[] upcase;
+        try (InputStream in = getClass().getResourceAsStream("/upcase_table.h")) {
+            assertNotNull("Canonical upcase fixture missing", in);
+            String header = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.US_ASCII);
+            String body = header.substring(header.indexOf("= {") + 3, header.indexOf("};"));
+            java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("0x([0-9a-fA-F]{2})").matcher(body);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            while (matcher.find()) bytes.write(Integer.parseInt(matcher.group(1), 16));
+            upcase = bytes.toByteArray();
+        }
         new ExfatUpcase(upcase);
         for (VentoyDiskLayout.Scheme scheme : VentoyDiskLayout.Scheme.values()) {
             try (Image image = new Image()) {
