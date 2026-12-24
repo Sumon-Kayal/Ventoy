@@ -98,4 +98,25 @@ jobs:
 
       - name: Run Android unit regression tests
         working-directory: Android
-        run: ./gradlew --no-daemon testDebugUnitTest
+        shell: bash
+        run: |
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon testDebugUnitTest >"$log" 2>&1; then
+              cat "$log"
+              exit 0
+            else
+              status=$?
+            fi
+            cat "$log"
+            # Retry only Maven Central download rate limits, not test failures.
+            if [[ "$attempt" -eq 3 ]] ||
+               ! grep -E "Could not (GET|HEAD).*https://repo\.maven\.apache\.org/maven2/.*Received status code 429" "$log" >/dev/null ||
+               grep -E 'tests? completed, [1-9][0-9]* failed|[[:space:]]> .* FAILED$' "$log" | grep -v 'Task :app:testDebugUnitTest FAILED$' >/dev/null; then
+              exit "$status"
+            fi
+            delay=$((30 * attempt))
+            echo "Maven Central rate limit; retrying in ${delay}s (attempt $((attempt + 1))/3)"
+            sleep "$delay"
+          done
