@@ -1,6 +1,6 @@
 # Physical USB OTG validation
 
-Status: pending. The public destructive installation entry point must remain disabled until the prerequisites below are satisfied.
+Status: pending. Android CI uses `ubuntu-latest`; passing CI is a prerequisite, not a substitute for this procedure. The public destructive installation entry point must remain disabled until the prerequisites below are satisfied.
 
 ## Prerequisites
 
@@ -28,13 +28,15 @@ Record Android version, device model, adapter, USB drive model, capacity, logica
 | Reserved space | Partition boundaries match requested reservation |
 | Cancellation before writes | No writes |
 | Cancellation or disconnect during writes | Explicit partial-modification warning; no success report |
+| USB endpoint stall requiring unsupported host-side reset | Transport closes safely; no unsafe retry on the same connection |
+| Cancellation during EFI image write | Stop between verified batches; no rollback or success report |
 | Activity recreation | No duplicate installation; operation state accurately represented |
 
 For negative cases compare before/after disk hashes on a separate trusted computer. For interruption tests use only an expendable drive and expect it may need reformatting.
 
 ## Independent verification
 
-On a separate Linux computer identify the test drive by model and capacity using lsblk. Do not run repair commands. Inspect the partition table, run fsck.exfat -n on the unmounted data partition, and verify the EFI partition contents against the trusted image. Test BIOS and UEFI boot where available, then copy a known-good supported ISO and confirm it boots. Record failures and preserve logs without personal identifiers.
+On a separate Linux computer identify the test drive by model and capacity using lsblk. Do not run repair commands. Inspect the partition table, run fsck.exfat -n on the unmounted data partition, and verify the EFI partition contents against the trusted image. Test BIOS and UEFI boot where available, then copy a known-good supported ISO and confirm it boots. Record failures and preserve logs without personal identifiers. QEMU screenshots are observation artifacts only; confirm the actual Ventoy menu and ISO boot separately.
 
 ## Release gate
 
