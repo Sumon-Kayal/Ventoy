@@ -56,9 +56,16 @@ public final class GptPartitionTable {
             throw new IOException("GPT entry CRC mismatch");
         ByteBuffer entries = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         List<Entry> result = new ArrayList<>();
+        java.util.Set<java.util.UUID> partitionIds = new java.util.HashSet<>();
         for (int i = 0; i < entryCount; i++) {
             int offset = i * entryStride;
             if (entries.getLong(offset) == 0 && entries.getLong(offset + 8) == 0) continue;
+            long guidHigh = entries.getLong(offset + 16), guidLow = entries.getLong(offset + 24);
+            if (guidHigh == 0 && guidLow == 0)
+                throw new IOException("Missing GPT unique partition GUID");
+            // Compare the raw GUID bits consistently; textual UUID byte order is irrelevant.
+            if (!partitionIds.add(new java.util.UUID(guidHigh, guidLow)))
+                throw new IOException("Duplicate GPT unique partition GUID");
             long start = entries.getLong(offset + 32), end = entries.getLong(offset + 40);
             if (start < first || end < start || end > last)
                 throw new IOException("Invalid GPT partition bounds");
