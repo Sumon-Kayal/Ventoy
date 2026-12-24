@@ -14,6 +14,8 @@ public class VentoyDiskImageTest {
         final File path;
         final RandomAccessFile file;
         int writes;
+        int reads;
+        int blockSize = 512;
         long interruptAfterReadLba = -1;
         int interruptAfterReadLength;
         Image() throws IOException {
@@ -35,7 +37,8 @@ public class VentoyDiskImageTest {
         }
         public byte[] readCommand(byte[] cdb, int length) throws IOException {
             if ((cdb[0] & 255) == 0x25)
-                return ByteBuffer.allocate(8).putInt((int) SECTORS - 1).putInt(512).array();
+                return ByteBuffer.allocate(8).putInt((int) SECTORS - 1).putInt(blockSize).array();
+            reads++;
             assertEquals(0x28, cdb[0] & 255);
             byte[] data = new byte[length];
             file.seek(Integer.toUnsignedLong(ByteBuffer.wrap(cdb).getInt(2)) * 512);
@@ -288,6 +291,48 @@ public class VentoyDiskImageTest {
                 }
                 assertEquals(0, image.writes);
             }
+        }
+    }
+
+    @Test public void verificationRejectsInvalidBuffersWithoutReading() throws IOException {
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            for (byte[] buffer : new byte[][] {null, new byte[0], new byte[513]}) {
+                IOException failure = assertThrows(IOException.class,
+                        () -> VentoyInstaller.verifyRegion(disk, 0, buffer));
+                assertEquals("Invalid verification buffer", failure.getMessage());
+            }
+            assertEquals(0, image.reads);
+            assertEquals(0, image.writes);
+        }
+    }
+
+    @Test public void verificationRejectsInvalidRangesWithoutReading() throws IOException {
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            for (long first : new long[] {-1, SECTORS, Long.MAX_VALUE}) {
+                IOException failure = assertThrows(IOException.class,
+                        () -> VentoyInstaller.verifyRegion(disk, first, new byte[512]));
+                assertEquals("Verification range exceeds disk capacity", failure.getMessage());
+            }
+            assertThrows(IOException.class,
+                    () -> VentoyInstaller.verifyRegion(disk, SECTORS - 1, new byte[1024]));
+            assertEquals(0, image.reads);
+            assertEquals(0, image.writes);
+            VentoyInstaller.verifyRegion(disk, SECTORS - 1, new byte[512]);
+            assertEquals(1, image.reads);
+        }
+    }
+
+    @Test public void verificationRejectsUnsupportedSectorSize() throws IOException {
+        try (Image image = new Image()) {
+            image.blockSize = 4096;
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            IOException failure = assertThrows(IOException.class,
+                    () -> VentoyInstaller.verifyRegion(disk, 0, new byte[4096]));
+            assertEquals("Unsupported verification sector size", failure.getMessage());
+            assertEquals(0, image.reads);
+            assertEquals(0, image.writes);
         }
     }
 
