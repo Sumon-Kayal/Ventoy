@@ -40,7 +40,10 @@ public final class GptPartitionTable {
                 || count == 0 || entrySize < 128 || entrySize > 4096
                 || (entrySize & (entrySize - 1)) != 0 || count > 16777216L / entrySize)
             throw new IOException("Invalid or unsupported GPT geometry");
-        int bytes = (int)(count * entrySize);
+        // Geometry validation above bounds the entire table to 16 MiB.
+        int entryCount = Math.toIntExact(count);
+        int entryStride = Math.toIntExact(entrySize);
+        int bytes = Math.multiplyExact(entryCount, entryStride);
         int blocks = (bytes + size - 1) / size;
         if (blocks > first - table) throw new IOException("GPT table overlaps usable area");
         byte[] raw = new byte[blocks * size];
@@ -49,8 +52,8 @@ public final class GptPartitionTable {
             throw new IOException("GPT entry CRC mismatch");
         ByteBuffer entries = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         List<Entry> result = new ArrayList<>();
-        for (int i = 0; i < count; i++) {
-            int offset = (int)(i * entrySize);
+        for (int i = 0; i < entryCount; i++) {
+            int offset = i * entryStride;
             if (entries.getLong(offset) == 0 && entries.getLong(offset + 8) == 0) continue;
             long start = entries.getLong(offset + 32), end = entries.getLong(offset + 40);
             if (start < first || end < start || end > last)
