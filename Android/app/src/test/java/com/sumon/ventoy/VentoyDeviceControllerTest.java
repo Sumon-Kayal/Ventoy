@@ -68,4 +68,35 @@ public class VentoyDeviceControllerTest {
             assertEquals(3, errors.size());
         }
     }
+
+    @Test public void permissionTimeoutReleasesBusyState() {
+        android.hardware.usb.UsbDevice device =
+                org.robolectric.util.ReflectionHelpers.newInstance(android.hardware.usb.UsbDevice.class);
+        org.robolectric.util.ReflectionHelpers.setField(device, "mName", "/dev/bus/usb/001/002");
+        org.robolectric.util.ReflectionHelpers.setField(device, "mConfigurations",
+                new android.hardware.usb.UsbConfiguration[0]);
+        android.hardware.usb.UsbManager manager = RuntimeEnvironment.getApplication()
+                .getSystemService(android.hardware.usb.UsbManager.class);
+        org.robolectric.Shadows.shadowOf(manager).addOrUpdateUsbDevice(device, false);
+        java.util.List<String> errors = new java.util.ArrayList<>();
+        VentoyDeviceController.Callback callback = new VentoyDeviceController.Callback() {
+            public void onSuccess(VentoyDeviceInspector.Result result) { fail("Unexpected success"); }
+            public void onError(String message) { errors.add(message); }
+        };
+        try (VentoyDeviceController controller =
+                     new VentoyDeviceController(RuntimeEnvironment.getApplication())) {
+            controller.inspect(device, callback);
+            controller.inspect(device, callback);
+            assertEquals(java.util.Collections.singletonList("Controller unavailable or busy"), errors);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(120, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals("USB permission denied or timed out", errors.get(1));
+            controller.inspect(device, callback);
+            assertEquals(2, errors.size());
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(120, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals("USB permission denied or timed out", errors.get(2));
+            assertEquals(3, errors.size());
+        }
+    }
 }
