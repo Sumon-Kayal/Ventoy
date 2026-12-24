@@ -10,6 +10,7 @@ import java.util.zip.CRC32;
 public final class VentoyGpt {
     private static final UUID BASIC = UUID.fromString("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7");
     private static final UUID EFI = UUID.fromString("c12a7328-f81f-11d2-ba4b-00a0c93ec93b");
+    private static final long NO_DEFAULT_DRIVE_LETTER = Long.MIN_VALUE;
     public final byte[] protectiveMbr, primaryHeader, backupHeader, entries;
     public final long backupEntriesLba, backupHeaderLba;
 
@@ -27,9 +28,9 @@ public final class VentoyGpt {
                 .putInt(1).putInt((int) Math.min(last, 0xffffffffL));
         m.putShort(510, (short) 0xaa55);
         entries = new byte[128 * 128];
-        entry(le(entries), 0, BASIC, data, layout.dataStart, layout.dataSectors, "Ventoy");
+        entry(le(entries), 0, BASIC, data, layout.dataStart, layout.dataSectors, 0L, "Ventoy");
         entry(le(entries), 128, efiSystemType ? EFI : BASIC, efi,
-                layout.efiStart, layout.efiSectors, "VTOYEFI");
+                layout.efiStart, layout.efiSectors, efiSystemType ? 0L : NO_DEFAULT_DRIVE_LETTER, "VTOYEFI");
         int crc = crc(entries, entries.length);
         primaryHeader = header(1, last, 2, last - 33, disk, crc);
         backupHeader = header(last, 1, backupEntriesLba, last - 33, disk, crc);
@@ -59,11 +60,11 @@ public final class VentoyGpt {
     }
 
     private static void entry(ByteBuffer b, int offset, UUID type, UUID id,
-                              long start, long count, String name) {
+                              long start, long count, long attributes, String name) {
         b.position(offset);
         guid(b, type);
         guid(b, id);
-        b.putLong(start).putLong(start + count - 1).putLong(0);
+        b.putLong(start).putLong(start + count - 1).putLong(attributes);
         b.put(name.getBytes(StandardCharsets.UTF_16LE));
     }
 
