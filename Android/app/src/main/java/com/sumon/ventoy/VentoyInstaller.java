@@ -77,6 +77,15 @@ final class VentoyInstaller {
 
     static void verifyRegion(ScsiBlockDevice disk, long first, byte[] expected)
             throws IOException {
+        if (disk.getBlockSize() != VentoyDiskLayout.SECTOR_SIZE)
+            throw new IOException("Unsupported verification sector size");
+        if (expected == null || expected.length == 0
+                || expected.length % VentoyDiskLayout.SECTOR_SIZE != 0)
+            throw new IOException("Invalid verification buffer");
+        long sectors = expected.length / VentoyDiskLayout.SECTOR_SIZE;
+        long capacity = disk.getBlockCount();
+        if (first < 0 || first > capacity || sectors > capacity - first)
+            throw new IOException("Verification range exceeds disk capacity");
         for (int offset = 0; offset < expected.length;) {
             if (Thread.currentThread().isInterrupted()) throw new IOException("Verification cancelled");
             int bytes = Math.min(65536, expected.length - offset);
