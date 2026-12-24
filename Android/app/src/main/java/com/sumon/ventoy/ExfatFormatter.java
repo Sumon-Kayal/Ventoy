@@ -36,7 +36,9 @@ final class ExfatFormatter {
         // Publish backup then primary boot region only after metadata is verified.
         checkCancelled();
         disk.writeBlocksVerified(base + 12, 12, boot, 12 * 512);
+        checkCancelled();
         disk.writeBlocksVerified(base, 12, boot, 0);
+        checkCancelled();
     }
 
     private interface SectorSource { byte[] sector(long index); }
