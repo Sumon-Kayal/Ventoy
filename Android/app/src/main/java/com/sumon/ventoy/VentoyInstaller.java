@@ -53,7 +53,8 @@ final class VentoyInstaller {
             if (!java.util.Arrays.equals(actual, java.util.Arrays.copyOf(expectedBoot, 512)))
                 throw new IOException("Final boot sector verification failed");
         } catch (IOException | RuntimeException e) {
-            throw new IOException("Installation failed; USB disk may be partially modified", e);
+            throw new IOException("Installation failed; USB disk may be partially modified: "
+                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()), e);
         }
         progress.stage("Installation writes verified");
     }
