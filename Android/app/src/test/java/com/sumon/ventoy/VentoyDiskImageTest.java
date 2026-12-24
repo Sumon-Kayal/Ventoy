@@ -274,6 +274,39 @@ public class VentoyDiskImageTest {
         }
     }
 
+    @Test public void finalVerificationDetectsCorruptionBeyondMbr() throws IOException {
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            byte[] expected = new byte[2048 * 512];
+            VentoyInstaller.verifyRegion(disk, 0, expected);
+            byte[] damaged = new byte[512];
+            damaged[17] = 1;
+            disk.writeBlocksVerified(1000, 1, damaged, 0);
+            IOException failure = assertThrows(IOException.class,
+                    () -> VentoyInstaller.verifyRegion(disk, 0, expected));
+            assertTrue(failure.getMessage().contains("LBA 1000"));
+        }
+    }
+
+    @Test public void efiBufferRejectsCorruptionBeforeWriting() throws Exception {
+        try (Image image = new Image()) {
+            ScsiBlockDevice disk = new ScsiBlockDevice(image, image);
+            VentoyDiskLayout layout = VentoyDiskLayout.plan(VentoyDiskLayout.Scheme.MBR, SECTORS, 512, 0);
+            byte[] payload = new byte[32 * 1024 * 1024];
+            payload[510] = 0x55;
+            payload[511] = (byte) 0xaa;
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(payload);
+            payload[1024] = 1;
+            assertThrows(IOException.class, () -> VentoyEfiImage.install(disk, layout, payload, hash));
+            assertEquals(0, image.writes);
+            payload[1024] = 0;
+            VentoyEfiImage.install(disk, layout, payload, hash);
+            byte[] actual = new byte[512];
+            disk.readBlocks(layout.efiStart, 1, actual, 0);
+            assertArrayEquals(java.util.Arrays.copyOf(payload, 512), actual);
+        }
+    }
+
     @Test public void mbrImage() throws IOException { exercise(VentoyDiskLayout.Scheme.MBR); }
     @Test public void gptImage() throws IOException { exercise(VentoyDiskLayout.Scheme.GPT); }
 }
