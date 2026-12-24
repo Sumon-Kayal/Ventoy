@@ -147,6 +147,29 @@ public class VentoyDiskImageTest {
                 VentoyPartitionInstaller.install(disk, layout, boot, core, new byte[16],
                         42, a, b, c, false, true);
                 ExfatFormatter.format(disk, layout, upcase, "Ventoy", 42, true);
+                String checker = System.getenv("VENTOY_FSCK_EXFAT");
+                if (checker != null && !checker.isEmpty()) {
+                    java.nio.file.Path volume = Files.createTempFile("ventoy-exfat-", ".img");
+                    try {
+                        try (OutputStream out = Files.newOutputStream(volume)) {
+                            byte[] chunk = new byte[128 * 512];
+                            for (long i = 0; i < layout.dataSectors; i += 128) {
+                                int count = (int) Math.min(128, layout.dataSectors - i);
+                                disk.readBlocks(layout.dataStart + i, count, chunk, 0);
+                                out.write(chunk, 0, count * 512);
+                            }
+                        }
+                        Process process = new ProcessBuilder(checker, "-n", volume.toString())
+                                .redirectErrorStream(true).start();
+                        String output;
+                        try (InputStream in = process.getInputStream()) {
+                            output = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                        }
+                        assertEquals(output, 0, process.waitFor());
+                    } finally {
+                        Files.deleteIfExists(volume);
+                    }
+                }
                 byte[] efi = new byte[32 * 1024 * 1024];
                 efi[510] = 0x55;
                 efi[511] = (byte) 0xaa;
