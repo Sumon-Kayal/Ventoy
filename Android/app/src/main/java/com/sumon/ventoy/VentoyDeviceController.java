@@ -151,7 +151,7 @@ public final class VentoyDeviceController implements AutoCloseable {
     }
 
     // Main-thread entry point. Permission and explicit device confirmation are required.
-    void install(UsbDevice device, VentoyDiskLayout.Scheme scheme, long reserveMiB,
+    void install(UsbDevice device, long confirmedCapacityBytes, VentoyDiskLayout.Scheme scheme, long reserveMiB,
                  VentoyAssets assets, byte[] bootHash, byte[] coreHash, byte[] efiHash,
                  byte[] upcase, boolean efiSystemType, boolean confirmed,
                  InstallCallback callback) {
@@ -161,7 +161,7 @@ public final class VentoyDeviceController implements AutoCloseable {
             callback.onError("Installation not authorized or device unavailable");
             return;
         }
-        if (assets == null || scheme == null || bootHash == null || coreHash == null
+        if (confirmedCapacityBytes <= 0 || assets == null || scheme == null || bootHash == null || coreHash == null
                 || efiHash == null || upcase == null) {
             callback.onError("Missing installation assets");
             return;
@@ -180,7 +180,11 @@ public final class VentoyDeviceController implements AutoCloseable {
                         throw new java.io.IOException("USB device unavailable");
                     try (UsbMassStorageTransport transport =
                                  new UsbMassStorageTransport(manager, device, true)) {
-                        VentoyInstaller.install(new ScsiBlockDevice(transport), scheme,
+                        ScsiBlockDevice disk = new ScsiBlockDevice(transport);
+                        if (disk.getBlockSize() != 512 || confirmedCapacityBytes % 512 != 0
+                                || disk.getBlockCount() != confirmedCapacityBytes / 512)
+                            throw new java.io.IOException("Disk geometry changed; inspect and confirm again");
+                        VentoyInstaller.install(disk, scheme,
                                 reserveMiB, assets, b, c, e, u, efiSystemType, true,
                                 stage -> main.post(() -> {
                                     if (!closed) callback.onProgress(stage);
