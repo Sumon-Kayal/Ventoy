@@ -35,13 +35,12 @@ public final class UsbMassStorageTransport implements AutoCloseable {
         if (in == null || out == null) throw new IOException("Missing bulk endpoints");
         UsbDeviceConnection connection = manager.openDevice(device);
         if (connection == null) throw new IOException("Cannot open USB device");
-        if (!connection.claimInterface(iface, false)) {
-            connection.close();
-            throw new IOException("USB interface is busy");
-        }
+        boolean claimed = false;
         byte[] lunResponse = new byte[1];
         int reportedMaxLun;
         try {
+            claimed = connection.claimInterface(iface, false);
+            if (!claimed) throw new IOException("USB interface is busy");
             int result = connection.controlTransfer(0xa1, 0xfe, 0, iface.getId(),
                     lunResponse, lunResponse.length, TIMEOUT);
             // BOT permits a stalled GET MAX LUN on single-LUN devices.
@@ -50,8 +49,12 @@ public final class UsbMassStorageTransport implements AutoCloseable {
                 reportedMaxLun = lunResponse[0] & 0xff;
             else throw new IOException("Invalid GET MAX LUN response");
         } catch (IOException | RuntimeException failure) {
-            try { connection.releaseInterface(iface); }
-            finally { connection.close(); }
+            if (claimed) {
+                try { connection.releaseInterface(iface); }
+                catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+            }
+            try { connection.close(); }
+            catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
         }
         maxLun = reportedMaxLun;
@@ -186,12 +189,18 @@ public final class UsbMassStorageTransport implements AutoCloseable {
             throw e;
         } catch (IOException e) {
             try { resetRecovery(); }
-            catch (IOException recovery) {
+            catch (IOException | RuntimeException recovery) {
                 e.addSuppressed(recovery);
                 try { close(); }
                 catch (RuntimeException cleanup) { e.addSuppressed(cleanup); }
             }
             throw e;
+        } catch (RuntimeException failure) {
+            // A backend exception leaves the BOT phase uncertain.
+            IOException error = new IOException("USB backend failed; transport closed", failure);
+            try { close(); }
+            catch (RuntimeException cleanup) { error.addSuppressed(cleanup); }
+            throw error;
         }
     }
 
