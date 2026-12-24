@@ -24,6 +24,8 @@ public final class ExfatBootRegion {
         b.putShort((short) 0x0100).putShort((short) 0);
         b.put((byte) 9).put((byte) Integer.numberOfTrailingZeros(layout.sectorsPerCluster));
         b.put((byte) 1).put((byte) 0x80).put((byte) 0xff);
+        // No bootstrap is supplied; exFAT requires HLT instructions in BootCode.
+        java.util.Arrays.fill(region, 120, 510, (byte) 0xf4);
         b.putShort(510, (short) 0xaa55);
         for (int sector = 1; sector <= 8; sector++)
             b.putInt(sector * 512 + 508, 0xaa550000);
