@@ -181,8 +181,7 @@ public final class VentoyDeviceController implements AutoCloseable {
                             || !isAttached(device) || !devices.hasPermission(device))
                         throw new java.io.IOException("USB device unavailable");
                     try (UsbOperationLease lease = new UsbOperationLease();
-                         UsbMassStorageTransport transport =
-                                 new UsbMassStorageTransport(manager, device, true)) {
+                         UsbMassStorageTransport transport = openInstallTransport(device)) {
                         ScsiBlockDevice disk = new ScsiBlockDevice(transport);
                         if (disk.getBlockSize() != 512 || confirmedCapacityBytes % 512 != 0
                                 || disk.getBlockCount() != confirmedCapacityBytes / 512)
@@ -218,6 +217,13 @@ public final class VentoyDeviceController implements AutoCloseable {
             installing = false;
             callback.onError("Cannot schedule installation");
         }
+    }
+
+    private UsbMassStorageTransport openInstallTransport(UsbDevice device) throws java.io.IOException {
+        if (closed || cancelInstall || Thread.currentThread().isInterrupted()
+                || !isAttached(device) || !devices.hasPermission(device))
+            throw new java.io.IOException("Installation cancelled or USB device unavailable");
+        return new UsbMassStorageTransport(manager, device, true);
     }
 
     // Keep the controller busy until the worker has actually closed the transport.
