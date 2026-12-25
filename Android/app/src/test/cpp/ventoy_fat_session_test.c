@@ -13,7 +13,8 @@
 #define DATA 161u
 
 static const char payload[] = "VENTOY_VERSION=1.2.3\n";
-struct fixture { int corrupt; int error; };
+struct fixture { int corrupt; int error; int cancelled; int cycle; int fail_root; };
+static int cancelled(void *context) { return ((struct fixture *)context)->cancelled; }
 
 static void put16(uint8_t *p, uint16_t n) {
     p[0] = (uint8_t)n; p[1] = (uint8_t)(n >> 8);
@@ -24,6 +25,7 @@ static void put32(uint8_t *p, uint32_t n) {
 static int read_disk(void *context, uint64_t lba, uint32_t count, void *buffer) {
     struct fixture *f = context;
     if (f->error) return f->error;
+    if (f->fail_root && lba == START + ROOT) { f->fail_root = 0; return -EIO; }
     if (lba < START || lba >= START + VOLUME ||
         count > START + VOLUME - lba) return -ERANGE;
     uint8_t *p = buffer;
@@ -51,14 +53,22 @@ static int read_disk(void *context, uint64_t lba, uint32_t count, void *buffer) 
             p[510] = 0x55; p[511] = 0xaa;
         } else if (s == 1 || s == 65) {
             put16(p, 0xfff8); put16(p + 2, 0xffff);
-            put16(p + 4, 0xffff);
+            put16(p + 4, f->cycle ? 2 : 0xffff);
         } else if (s == ROOT) {
+            if (f->cycle) {
+                memcpy(p, "LOOP       ", 11);
+                p[11] = 0x10;
+                put16(p + 26, 2);
+                continue;
+            }
             memcpy(p, "GRUB    CFG", 11);
             p[11] = 0x20;
             put16(p + 26, 2);
             put32(p + 28, sizeof payload - 1);
             memcpy(p + 32, "EMPTY   TXT", 11);
             p[43] = 0x20;
+        } else if (f->cycle && s >= DATA && s < DATA + 4) {
+            memset(p, 0xe5, 512);
         } else if (s == DATA) {
             memcpy(p, payload, sizeof payload - 1);
         }
@@ -81,7 +91,7 @@ int main(void) {
     struct fixture f = {0};
     ventoy_android_block_io io = {
         .context = &f, .sector_count = 131072, .sector_size = 512,
-        .read = read_disk
+        .read = read_disk, .cancelled = cancelled
     };
     ventoy_android_disk_layout layout = {
         .style = VENTOY_ANDROID_MBR, .data_start = 2048,
@@ -93,6 +103,13 @@ int main(void) {
     CHECK(ventoy_android_fat_session_open(&io, &layout, &s) == 0 && s);
     CHECK(ventoy_android_fat_session_open(&io, &layout, &other) == -EBUSY);
     CHECK(other == NULL);
+    f.fail_root = 1;
+    CHECK(ventoy_android_fat_session_exists(s, "/GRUB.CFG") == -EIO);
+    CHECK(ventoy_android_fat_session_exists(s, "/GRUB.CFG") == 1);
+    f.cancelled = 1;
+    CHECK(ventoy_android_fat_session_exists(s, "/GRUB.CFG") == -ECANCELED);
+    CHECK(ventoy_android_fat_session_read(s, "/GRUB.CFG", buffer, sizeof buffer, &n) == -ECANCELED);
+    f.cancelled = 0;
     CHECK(ventoy_android_fat_session_exists(s, "/GRUB.CFG") == 1);
     CHECK(ventoy_android_fat_session_exists(s, "/MISSING.TXT") == 0);
     CHECK(ventoy_android_fat_session_read(s, "/GRUB.CFG", buffer, sizeof buffer, &n) == 0);
@@ -121,6 +138,11 @@ int main(void) {
     f.error = 0;
     CHECK(ventoy_android_fat_session_open(&io, &layout, &s) == 0 && s);
     CHECK(ventoy_android_fat_session_exists(s, "/GRUB.CFG") == 1);
+    ventoy_android_fat_session_close(s);
+    f.cycle = 1;
+    CHECK(ventoy_android_fat_session_open(&io, &layout, &s) == 0 && s);
+    CHECK(ventoy_android_fat_session_exists(s, "/LOOP/MISSING.TXT") == -EIO);
+    CHECK(ventoy_android_fat_session_read(s, "/LOOP/MISSING.TXT", buffer, sizeof buffer, &n) == -EIO);
     ventoy_android_fat_session_close(s);
     ventoy_android_fat_session_close(NULL);
     puts("Native FAT session regression tests passed");
