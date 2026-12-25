@@ -2,9 +2,8 @@ name: Android Build
 
 on:
   push:
-    branches: [android-release, Android-release, for-android-development]
   pull_request:
-    branches: [android-release, Android-release]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_dispatch:
     inputs:
       ventoy_version:
@@ -32,7 +31,7 @@ permissions:
 # Keep manually requested asset builds independent of automatic runs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
