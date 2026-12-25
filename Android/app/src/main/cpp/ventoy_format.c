@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ventoy_format.h"
+#include "ventoy_exfat_upcase.h"
 #include <errno.h>
 #include <string.h>
 
@@ -100,5 +101,160 @@ int ventoy_android_plan_exfat(
     return 0;
 }
 
-/* Metadata serialization, authorized formatting and read-only verification
- * are intentionally deferred until the standard upcase asset is integrated. */
+/* Sector serializers shared by the formatter and verifier. */
+static void put16(uint8_t *p, uint16_t n) {
+    p[0] = (uint8_t)n;
+    p[1] = (uint8_t)(n >> 8);
+}
+static void put32(uint8_t *p, uint32_t n) {
+    put16(p, (uint16_t)n);
+    put16(p + 2, (uint16_t)(n >> 16));
+}
+static void put64(uint8_t *p, uint64_t n) {
+    put32(p, (uint32_t)n);
+    put32(p + 4, (uint32_t)(n >> 32));
+}
+static unsigned shift_for(uint32_t n) {
+    unsigned shift = 0;
+    while (n > 1) { n >>= 1; ++shift; }
+    return shift;
+}
+static uint32_t checksum_byte(uint32_t sum, uint8_t b) {
+    return ((sum >> 1) | (sum << 31)) + b;
+}
+static void boot_region(const ventoy_android_exfat_layout *l,
+                        const ventoy_android_format_options *o,
+                        uint8_t region[12][512]) {
+    memset(region, 0, 12 * 512);
+    uint8_t *b = region[0];
+    b[0] = 0xeb; b[1] = 0x76; b[2] = 0x90;
+    memcpy(b + 3, "EXFAT   ", 8);
+    put64(b + 64, l->partition_start);
+    put64(b + 72, l->partition_sectors);
+    put32(b + 80, l->fat_offset);
+    put32(b + 84, l->fat_sectors);
+    put32(b + 88, l->cluster_heap_offset);
+    put32(b + 92, l->cluster_count);
+    put32(b + 96, l->root_first_cluster);
+    put32(b + 100, o->volume_serial);
+    put16(b + 104, 0x0100);
+    b[108] = 9;
+    b[109] = (uint8_t)shift_for(l->sectors_per_cluster);
+    b[110] = 1;
+    b[111] = 0x80;
+    b[112] = (uint8_t)(((uint64_t)(l->root_first_cluster - 1) * 100) /
+                       l->cluster_count);
+    b[510] = 0x55; b[511] = 0xaa;
+    for (unsigned i = 1; i <= 8; ++i)
+        put32(region[i] + 508, UINT32_C(0xaa550000));
+    uint32_t sum = 0;
+    for (unsigned s = 0; s < 11; ++s)
+        for (unsigned i = 0; i < 512; ++i) {
+            if (!s && (i == 106 || i == 107 || i == 112)) continue;
+            sum = checksum_byte(sum, region[s][i]);
+        }
+    for (unsigned i = 0; i < 512; i += 4) put32(region[11] + i, sum);
+}
+static void fat_sector(const ventoy_android_exfat_layout *l,
+                       uint32_t index, uint8_t out[512]) {
+    memset(out, 0, 512);
+    for (unsigned i = 0; i < 128; ++i) {
+        uint64_t cluster = (uint64_t)index * 128 + i;
+        uint32_t value = 0;
+        if (!cluster) value = UINT32_C(0xfffffff8);
+        else if (cluster == 1) value = UINT32_MAX;
+        else if (cluster <= l->root_first_cluster) {
+            if (cluster + 1 == l->upcase_first_cluster ||
+                cluster + 1 == l->root_first_cluster ||
+                cluster == l->root_first_cluster) value = UINT32_MAX;
+            else value = (uint32_t)(cluster + 1);
+        }
+        put32(out + i * 4, value);
+    }
+}
+static void bitmap_sector(const ventoy_android_exfat_layout *l,
+                          uint64_t index, uint8_t out[512]) {
+    memset(out, 0, 512);
+    uint64_t used = l->root_first_cluster - 1;
+    uint64_t first = index * 4096;
+    if (first >= used) return;
+    uint64_t bits = used - first;
+    if (bits > 4096) bits = 4096;
+    memset(out, 0xff, (size_t)(bits / 8));
+    if (bits % 8) out[bits / 8] = (uint8_t)((1u << (bits % 8)) - 1);
+}
+static void upcase_sector(const uint8_t *table, uint64_t index,
+                          uint8_t out[512]) {
+    memset(out, 0, 512);
+    uint64_t offset = index * 512;
+    if (offset >= VENTOY_ANDROID_EXFAT_UPCASE_SIZE) return;
+    size_t count = VENTOY_ANDROID_EXFAT_UPCASE_SIZE - (size_t)offset;
+    if (count > 512) count = 512;
+    memcpy(out, table + (size_t)offset, count);
+}
+static void root_sector(const ventoy_android_exfat_layout *l,
+                        const ventoy_android_format_options *o,
+                        uint8_t out[512]) {
+    memset(out, 0, 512);
+    uint8_t *entry = out;
+    if (o->label_length) {
+        entry[0] = 0x83;
+        entry[1] = (uint8_t)o->label_length;
+        for (size_t i = 0; i < o->label_length; ++i)
+            put16(entry + 2 + i * 2, o->label[i]);
+        entry += 32;
+    }
+    entry[0] = 0x81;
+    put32(entry + 20, l->bitmap_first_cluster);
+    put64(entry + 24, ceil_div(l->cluster_count, 8));
+    entry += 32;
+    entry[0] = 0x82;
+    put32(entry + 4, VENTOY_ANDROID_EXFAT_UPCASE_CHECKSUM);
+    put32(entry + 20, l->upcase_first_cluster);
+    put64(entry + 24, VENTOY_ANDROID_EXFAT_UPCASE_SIZE);
+}
+
+/* Keep serializers exercised by a shared internal metadata traversal.
+ * A later change will supply authorized write and read-only compare sinks.
+ * The traversal emits partition-relative sectors, never user data clusters. */
+typedef int (*metadata_sink)(void *, uint64_t, const uint8_t *);
+static inline int emit_metadata(const ventoy_android_exfat_layout *l,
+                                const ventoy_android_format_options *o,
+                                metadata_sink sink, void *context) {
+    const uint8_t *table = ventoy_android_exfat_upcase_data();
+    if (!table) return -EIO;
+    uint8_t region[12][512], sector[512];
+    boot_region(l, o, region);
+    int rc;
+    for (unsigned i = 0; i < 24; ++i) {
+        rc = sink(context, i, region[i % 12]);
+        if (rc) return rc;
+    }
+    for (uint32_t i = 0; i < l->fat_sectors; ++i) {
+        fat_sector(l, i, sector);
+        rc = sink(context, (uint64_t)l->fat_offset + i, sector);
+        if (rc) return rc;
+    }
+    uint64_t spc = l->sectors_per_cluster;
+    uint64_t bitmap_count = (uint64_t)(l->upcase_first_cluster - 2) * spc;
+    uint64_t upcase_count = (uint64_t)(l->root_first_cluster -
+                                      l->upcase_first_cluster) * spc;
+    uint64_t pos = l->cluster_heap_offset;
+    for (uint64_t i = 0; i < bitmap_count; ++i) {
+        bitmap_sector(l, i, sector);
+        rc = sink(context, pos++, sector);
+        if (rc) return rc;
+    }
+    for (uint64_t i = 0; i < upcase_count; ++i) {
+        upcase_sector(table, i, sector);
+        rc = sink(context, pos++, sector);
+        if (rc) return rc;
+    }
+    root_sector(l, o, sector);
+    for (uint64_t i = 0; i < spc; ++i) {
+        rc = sink(context, pos++, sector);
+        if (rc) return rc;
+        if (!i) memset(sector, 0, sizeof sector);
+    }
+    return 0;
+}
