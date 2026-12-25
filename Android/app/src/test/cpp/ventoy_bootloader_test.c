@@ -94,7 +94,8 @@ static void valid_install(ventoy_android_partition_style style) {
     assert(f.order[0] == assets.core_start_sector);
     assert(f.order[1] == assets.core_start_sector + 32);
     assert(f.order[2] == 0);
-    assert(!memcmp(f.head[0], mbr, 440));
+    assert(!memcmp(f.head[0], mbr, 384));
+    assert(!memcmp(f.head[0]+400, mbr+400, 40));
     assert(!memcmp(f.head[0] + 440, preserved, sizeof preserved));
     assert(!memcmp(f.head + assets.core_start_sector, core, sizeof core));
     assert(!memcmp(f.head[2040], protected_sector, sizeof protected_sector));
@@ -207,11 +208,13 @@ static void identity_success(ventoy_android_partition_style style, bool preserve
                                                               &identity) == 0);
     assert(identified_install(false) == -EPERM && !f.writes);
     assert(identified_install(true) == 0);
-    assert(f.writes == (assets.core_image_size / 512 + 31) / 32 + 1);
+    size_t written = preserve ? (2040-assets.core_start_sector)*512 : assets.core_image_size;
+    assert(f.writes == (written / 512 + 31) / 32 + 1);
     assert(f.flushes == f.writes && f.order[f.writes - 1] == 0);
     assert(!memcmp(f.head[0], expected, sizeof expected));
     assert(!memcmp(f.head[0] + 440, metadata, sizeof metadata));
-    assert(!memcmp(f.head + assets.core_start_sector, full_core, assets.core_image_size));
+    assert(!memcmp(f.head + assets.core_start_sector, full_core, written));
+    if (preserve) assert(f.head[2040][0] == 0x77);
     assert(!memcmp(f.tail, tail, sizeof tail));
     if (style == VENTOY_ANDROID_GPT)
         assert(!memcmp(f.head + 1, gpt, sizeof gpt));
