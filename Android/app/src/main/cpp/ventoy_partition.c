@@ -146,7 +146,13 @@ int ventoy_android_write_partitions(const ventoy_android_block_io *io,
     uint8_t mbr[512];
     rc = ventoy_android_read(io, 0, 1, mbr);
     if (rc) return rc;
-    /* Preserve existing boot code and disk signature. */
+    /* Fresh MBR installs use the caller-generated disk GUID as entropy. */
+    if (!gpt) {
+        if (!disk_guid) return -EINVAL;
+        memcpy(mbr + 440, disk_guid, 4);
+        if (!(mbr[440] | mbr[441] | mbr[442] | mbr[443])) mbr[440] = 1;
+    }
+    /* Preserve existing boot code. */
     memset(mbr + 446, 0, 64);
     mbr[510] = 0x55; mbr[511] = 0xaa;
     if (!gpt) {
