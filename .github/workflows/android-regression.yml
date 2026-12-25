@@ -168,7 +168,7 @@ jobs:
             -o "$binary"
           "$binary"
 
-      - name: Run upstream FAT, EFI and unified installation regression tests
+      - name: Run upstream FAT, EFI, installation and update regression tests
         working-directory: Android
         shell: bash
         run: |
@@ -225,6 +225,19 @@ jobs:
             app/src/test/cpp/ventoy_install_test.c \
             "${objects[@]}" -o "$work/ventoy_install_test"
           "$work/ventoy_install_test"
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/main/cpp/ventoy_info.c \
+            app/src/main/cpp/ventoy_bootloader.c \
+            app/src/main/cpp/ventoy_efi.c \
+            app/src/main/cpp/ventoy_update.c \
+            app/src/test/cpp/ventoy_update_test.c \
+            "${objects[@]}" -o "$work/ventoy_update_test"
+          "$work/ventoy_update_test"
 
       - name: Verify Gradle wrapper execution
         working-directory: Android
