@@ -203,8 +203,9 @@ static int verify_bootloader(const ventoy_android_block_io *io,
     if (rc) return rc;
     uint8_t expected[VENTOY_ANDROID_BOOT_BOOTSTRAP_BYTES];
     memcpy(expected, assets->mbr_template, sizeof expected);
-    if (identity) memcpy(expected + VENTOY_ANDROID_BOOT_UUID_OFFSET,
-                         identity->disk_uuid, VENTOY_ANDROID_BOOT_UUID_BYTES);
+    memcpy(expected + VENTOY_ANDROID_BOOT_UUID_OFFSET,
+           identity ? identity->disk_uuid : actual + VENTOY_ANDROID_BOOT_UUID_OFFSET,
+           VENTOY_ANDROID_BOOT_UUID_BYTES);
     if (memcmp(actual, expected, sizeof expected)) return -EIO;
     if (actual[510] != 0x55 || actual[511] != 0xaa) return -EIO;
     const uint64_t sectors = assets->core_image_size / 512u;
