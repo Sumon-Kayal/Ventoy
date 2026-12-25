@@ -7,7 +7,7 @@ int ventoy_android_validate_boot_assets(
     const ventoy_android_block_io *io,
     const ventoy_android_partition_plan *plan,
     const ventoy_android_boot_assets *assets) {
-    int rc = ventoy_android_validate_partition_plan(io, plan);
+    int rc = ventoy_android_validate_existing_partition_plan(io, plan);
     if (rc) return rc;
     if (!assets || !assets->mbr_template || !assets->core_image ||
         assets->mbr_template_size != 512 || !assets->core_image_size ||
@@ -111,7 +111,7 @@ int ventoy_android_validate_boot_assets_with_identity(
     const ventoy_android_partition_plan *plan,
     const ventoy_android_boot_assets *assets,
     const ventoy_android_boot_identity *identity) {
-    int rc = ventoy_android_validate_partition_plan(io, plan);
+    int rc = ventoy_android_validate_existing_partition_plan(io, plan);
     if (rc) return rc;
     if (!identity || !assets || !assets->mbr_template || !assets->core_image ||
         assets->mbr_template_size != VENTOY_ANDROID_BOOT_SECTOR_BYTES ||
