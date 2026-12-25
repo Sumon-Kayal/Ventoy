@@ -21,4 +21,22 @@ typedef struct {
     int (*cancelled)(void *context);
 } ventoy_android_block_io;
 
+/* Checked operations; buffers must hold count * sector_size bytes.
+ * Cancellation is checked before dispatch; callbacks handle cancellation
+ * during long transfers. Flush remains available after cancellation.
+ */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int ventoy_android_read(const ventoy_android_block_io *io, uint64_t lba,
+                        uint32_t count, void *buffer);
+int ventoy_android_write(const ventoy_android_block_io *io, uint64_t lba,
+                         uint32_t count, const void *buffer);
+int ventoy_android_flush(const ventoy_android_block_io *io);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif
