@@ -214,7 +214,7 @@ static int guarded_write(void *context,uint64_t lba,uint32_t count,const void *b
             memcmp((const uint8_t *)buffer+VENTOY_ANDROID_BOOT_UUID_OFFSET,g->uuid,VENTOY_ANDROID_BOOT_UUID_BYTES))) return -EPERM;
         if (memcmp(old+440,(const uint8_t *)buffer+440,72)) return -EPERM;
     } else if (!within(lba,count,g->boot->core_start_sector,
-                       g->boot->core_image_size/512u)) return -EPERM;
+                       g->boot->core_image_size/512u) || lba >= 2040 || count > 2040-lba) return -EPERM;
     return ventoy_android_write(g->device,lba,count,buffer);
 }
 static int update_stage(const ventoy_android_block_io *io,
@@ -323,10 +323,14 @@ static int verify_update(const ventoy_android_block_io *io,
     if (rc) return rc;
     uint8_t bootstrap[VENTOY_ANDROID_BOOT_BOOTSTRAP_BYTES];
     memcpy(bootstrap,options->boot.mbr_template,sizeof bootstrap);
-    if (identity) memcpy(bootstrap+VENTOY_ANDROID_BOOT_UUID_OFFSET,uuid,VENTOY_ANDROID_BOOT_UUID_BYTES);
+    memcpy(bootstrap+VENTOY_ANDROID_BOOT_UUID_OFFSET,
+           identity ? uuid : buffer+VENTOY_ANDROID_BOOT_UUID_OFFSET,
+           VENTOY_ANDROID_BOOT_UUID_BYTES);
     if (memcmp(buffer,bootstrap,sizeof bootstrap) ||
         buffer[510]!=0x55 || buffer[511]!=0xaa) return -EIO;
     uint64_t sectors=options->boot.core_image_size/512u;
+    if (sectors > 2040-options->boot.core_start_sector)
+        sectors = 2040-options->boot.core_start_sector;
     for (uint64_t offset=0;offset<sectors;) {
         rc=check_cancelled(io);
         if (rc) return rc;
