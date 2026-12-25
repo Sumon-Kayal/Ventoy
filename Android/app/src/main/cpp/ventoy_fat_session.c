@@ -24,6 +24,17 @@ static int media_read(uint32 sector, uint8 *buffer, uint32 count) {
     return rc == 0;
 }
 
+static int guard_traversal(int corrupt) {
+    if (!active) return 1;
+    const ventoy_android_block_io *io = active->adapter.io;
+    if (!active->media_error) {
+        if (io->cancelled && io->cancelled(io->context))
+            active->media_error = -ECANCELED;
+        else if (corrupt) active->media_error = -EIO;
+    }
+    return active->media_error != 0;
+}
+
 static int lock_session(ventoy_android_fat_session *session) {
     int rc = pthread_mutex_lock(&session_lock);
     if (rc) return -rc;
@@ -65,9 +76,11 @@ int ventoy_android_fat_session_open(
     s->owner = pthread_self();
     active = s;
     fl_init();
+    fatfs_set_traversal_guard(guard_traversal);
     fl_attach_locks(NULL, NULL);
     if (fl_attach_media(media_read, NULL) != FAT_INIT_OK || s->media_error) {
         rc = s->media_error ? s->media_error : -EINVAL;
+        fatfs_set_traversal_guard(NULL);
         fl_shutdown();
         ventoy_android_fat_unbind();
         active = NULL;
@@ -128,6 +141,7 @@ int ventoy_android_fat_session_exists(
 
 void ventoy_android_fat_session_close(ventoy_android_fat_session *session) {
     if (lock_session(session)) return;
+    fatfs_set_traversal_guard(NULL);
     fl_shutdown();
     ventoy_android_fat_unbind();
     active = NULL;
