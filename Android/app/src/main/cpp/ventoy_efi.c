@@ -200,3 +200,40 @@ int ventoy_android_install_efi(
     if (io->cancelled && io->cancelled(io->context)) return -ECANCELED;
     return 0;
 }
+
+int ventoy_android_verify_efi(
+    const ventoy_android_block_io *io,
+    const ventoy_android_partition_plan *plan,
+    const ventoy_android_efi_assets *assets) {
+    int rc = ventoy_android_validate_partition_plan(io, plan);
+    if (rc) return rc;
+    if (!io->read) return -ENOSYS;
+    rc = ventoy_android_validate_efi_assets(io, plan, assets);
+    if (rc) return rc;
+    rc = check_existing_layout(io, plan);
+    if (rc) return rc;
+
+    const uint64_t start = plan->layout.efi_start;
+    const uint64_t sectors = plan->layout.efi_sectors;
+    if (sectors != VENTOY_ANDROID_EFI_SECTORS ||
+        start >= io->sector_count || sectors > io->sector_count - start)
+        return -ERANGE;
+
+    uint8_t actual[VENTOY_ANDROID_EFI_BATCH_SECTORS * 512u];
+    for (uint64_t offset = 0; offset < sectors;) {
+        if (io->cancelled && io->cancelled(io->context)) return -ECANCELED;
+        uint64_t remaining = sectors - offset;
+        uint32_t count = remaining > VENTOY_ANDROID_EFI_BATCH_SECTORS
+            ? VENTOY_ANDROID_EFI_BATCH_SECTORS : (uint32_t)remaining;
+        size_t bytes = (size_t)count * 512u;
+        size_t image_offset = (size_t)offset * 512u;
+        if (image_offset >= assets->image_size ||
+            bytes > assets->image_size - image_offset) return -ERANGE;
+        rc = ventoy_android_read(io, start + offset, count, actual);
+        if (rc) return rc;
+        if (memcmp(actual, assets->image + image_offset, bytes)) return -EIO;
+        offset += count;
+    }
+    if (io->cancelled && io->cancelled(io->context)) return -ECANCELED;
+    return 0;
+}
