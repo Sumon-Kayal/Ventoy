@@ -61,3 +61,57 @@ Java_com_sumon_ventoy_NativeVentoyBridge_readNative(
     };
     return ventoy_android_read(&io, (uint64_t)lba, (uint32_t)count, buffer);
 }
+
+/* Only internal callers with explicit write authorization may invoke this
+ * entry point. Java performs cache synchronization and read-back verification.
+ * Never retry a failed write. */
+static int java_write(void *opaque, uint64_t lba, uint32_t count,
+                      const void *buffer) {
+    java_block_context *ctx = opaque;
+    JNIEnv *env = ctx->env;
+    if (lba > INT64_MAX || count > INT32_MAX / 512)
+        return -ERANGE;
+    jsize length = (jsize)(count * 512);
+    jbyteArray bytes = (*env)->NewByteArray(env, length);
+    if (!bytes) return -ENOMEM;
+    (*env)->SetByteArrayRegion(env, bytes, 0, length, buffer);
+    if (!(*env)->ExceptionCheck(env))
+        (*env)->CallVoidMethod(env, ctx->device, ctx->read,
+                             (jlong)lba, (jint)count, bytes, (jint)0);
+    (*env)->DeleteLocalRef(env, bytes);
+    return (*env)->ExceptionCheck(env) ? -EIO : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_sumon_ventoy_NativeVentoyBridge_writeNative(
+        JNIEnv *env, jclass clazz, jobject device, jlong lba,
+        jint count, jobject source) {
+    (void)clazz;
+    if (!device || !source || lba < 0 || count <= 0)
+        return -EINVAL;
+    const void *buffer = (*env)->GetDirectBufferAddress(env, source);
+    jlong capacity = (*env)->GetDirectBufferCapacity(env, source);
+    if (!buffer || capacity < (jlong)count * 512)
+        return -EINVAL;
+    jclass type = (*env)->GetObjectClass(env, device);
+    if (!type) return -EIO;
+    jmethodID blocks = (*env)->GetMethodID(env, type, "getBlockCount", "()J");
+    if (!blocks) return -EIO;
+    jmethodID size = (*env)->GetMethodID(env, type, "getBlockSize", "()I");
+    if (!size) return -EIO;
+    jmethodID write = (*env)->GetMethodID(env, type, "writeBlocksVerified", "(JI[BI)V");
+    if (!write) return -EIO;
+    jlong sectors = (*env)->CallLongMethod(env, device, blocks);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    jint sector_size = (*env)->CallIntMethod(env, device, size);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    if (sectors <= 0 || sector_size != 512) return -EINVAL;
+    java_block_context ctx = {env, device, write};
+    ventoy_android_block_io io = {
+        .context = &ctx,
+        .sector_count = (uint64_t)sectors,
+        .sector_size = (uint32_t)sector_size,
+        .write = java_write
+    };
+    return ventoy_android_write(&io, (uint64_t)lba, (uint32_t)count, buffer);
+}
