@@ -63,7 +63,8 @@ int ventoy_android_validate_partition_plan(const ventoy_android_block_io *io,
     int rc = ventoy_android_plan_partitions(io, &options, &expected);
     if (rc) return rc;
     const ventoy_android_disk_layout *a = &plan->layout, *b = &expected.layout;
-    return a->data_start == b->data_start && a->data_sectors == b->data_sectors &&
+    return a->data_start >= b->data_start && a->data_start < b->efi_start &&
+        a->data_sectors == b->efi_start - a->data_start &&
         a->efi_start == b->efi_start && a->efi_sectors == b->efi_sectors &&
         a->reserved_tail_sectors == b->reserved_tail_sectors ? 0 : -EINVAL;
 }
@@ -135,6 +136,7 @@ int ventoy_android_write_partitions(const ventoy_android_block_io *io,
     if (rc) return rc;
     if (!io->read || !io->write || !io->flush) return -ENOSYS;
     const ventoy_android_disk_layout *l = &plan->layout;
+    if (l->data_start != 2048) return -EINVAL;
     uint64_t n = plan->disk_sectors;
     bool gpt = l->style == VENTOY_ANDROID_GPT;
     static const uint8_t zero[16] = {0};
