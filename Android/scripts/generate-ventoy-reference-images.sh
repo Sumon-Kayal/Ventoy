@@ -41,7 +41,11 @@ cleanup() {
             exit 1
         fi
     fi
-    rm -rf -- "$work"
+    if (( status != 0 )); then
+        printf 'Reference generation failed; retained %s\n' "$work" >&2
+    else
+        rm -rf -- "$work"
+    fi
     exit "$status"
 }
 trap cleanup EXIT
@@ -92,11 +96,49 @@ PY
         if [[ -n $(lsblk -nr -o MOUNTPOINT "$loop" | tr -d '[:space:]') ]]; then
             die "Reference device has mounted filesystems"
         fi
+        owned_loop || die "Loop ownership changed before detach"
         losetup -d "$loop"
+        udevadm settle --timeout=30
+        if [[ -n $(losetup -j "$image") ]]; then
+            die "Reference image remains attached"
+        fi
         loop=
         image=
     done
 done
+
+# Validate detached regular images before packaging. Use the same extraction
+# contract as the packager, including GPT CRCs and the full boot region.
+python3 - "$script_dir" "$work" "$version" <<'PY'
+import importlib.util
+from pathlib import Path
+import sys
+
+spec = importlib.util.spec_from_file_location(
+    "prepare_assets", Path(sys.argv[1]) / "prepare-ventoy-assets.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+work = Path(sys.argv[2])
+seen = set()
+for scheme in ("mbr", "gpt"):
+    for mode in ("secure", "plain"):
+        path = work / f"{scheme}-{mode}.img"
+        module.require(path.stat().st_size == 256 * 1024 * 1024,
+                       "Unexpected reference image size")
+        mbr, core, start, efi = module.extract(path, scheme)
+        uuid = mbr[384:400]
+        module.require(any(uuid) and uuid not in seen,
+                       "Missing or duplicate reference disk UUID")
+        seen.add(uuid)
+        expected = 34 if scheme == "gpt" else 1
+        module.require(start == expected and len(core) == (2048 - expected) * 512,
+                       "Unexpected reference core extent")
+        if scheme == "gpt":
+            module.require(mbr[92] == 0x22 and core[500] == 0x23,
+                           "Unexpected GPT bootloader patches")
+        module.require(module.inspect_efi(efi, mode == "secure") == sys.argv[3],
+                       "Reference version mismatch")
+PY
 
 # The packager independently validates the embedded version, EFI markers,
 # geometry and hashes before publishing any assets.
