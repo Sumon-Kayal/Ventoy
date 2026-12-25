@@ -30,6 +30,27 @@ typedef struct {
     ventoy_android_exfat_layout exfat;
 } ventoy_android_install_plan;
 
+/* Identity-aware installation contract. Keep legacy structures unchanged
+ * until native and JNI callers migrate. All nested options and asset bytes
+ * must remain immutable for the entire preflight/execution/verification
+ * sequence. identity.policy must be UUID_INSTALL and disk_uuid must be
+ * nonzero, freshly generated for this installation by a trusted random
+ * source. The boot UUID is independent of the GPT GUIDs.
+ */
+typedef struct {
+    ventoy_android_install_options options;
+    ventoy_android_boot_identity identity;
+} ventoy_android_install_identity_options;
+
+/* Bind the approved geometry and exact boot UUID together. Recompute and
+ * compare both before any destructive I/O. This does not authenticate the
+ * physical device or replace the caller's exclusive device lease.
+ */
+typedef struct {
+    ventoy_android_install_plan layout;
+    uint8_t disk_uuid[VENTOY_ANDROID_BOOT_UUID_BYTES];
+} ventoy_android_install_identity_plan;
+
 typedef enum {
     VENTOY_ANDROID_INSTALL_PREFLIGHT = 0,
     VENTOY_ANDROID_INSTALL_PARTITIONS,
@@ -95,6 +116,42 @@ int ventoy_android_verify_installation(
     const ventoy_android_block_io *io,
     const ventoy_android_install_options *options,
     const ventoy_android_install_plan *plan);
+
+/* Migration API: implementations and JNI bindings are added separately.
+ * Preflight is read-only, validates the nonzero installation identity and
+ * scheme-specific boot assets using the identity-aware bootloader validator,
+ * and clears the entire output plan on failure.
+ */
+int ventoy_android_preflight_install_with_identity(
+    const ventoy_android_block_io *io,
+    const ventoy_android_install_identity_options *options,
+    ventoy_android_install_identity_plan *plan);
+
+/* Same authorization, progress, cancellation and partial failure semantics
+ * as ventoy_android_install. Reject a changed UUID or stale geometry before
+ * mutation. Use the identity-aware bootloader writer, preserving disk
+ * signature and partition metadata during bootstrap publication.
+ */
+int ventoy_android_install_with_identity(
+    const ventoy_android_block_io *io,
+    const ventoy_android_install_identity_options *options,
+    const ventoy_android_install_identity_plan *plan,
+    bool explicitly_authorized,
+    ventoy_android_install_progress progress,
+    void *progress_context,
+    ventoy_android_install_result *result);
+
+/* Read-only verification compares the effective bootstrap (template bytes
+ * 0..439 with the plan UUID substituted at bytes 384..399), not the raw
+ * reference template. Verify the complete supplied core extent and existing
+ * partition/filesystem/EFI checks. The bootloader writer preserves bytes
+ * 440..511 as observed immediately before bootloader publication; this
+ * verifier does not independently attest their historical values.
+ */
+int ventoy_android_verify_installation_with_identity(
+    const ventoy_android_block_io *io,
+    const ventoy_android_install_identity_options *options,
+    const ventoy_android_install_identity_plan *plan);
 
 #ifdef __cplusplus
 }
