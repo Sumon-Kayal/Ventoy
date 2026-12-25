@@ -6,7 +6,8 @@ add_library(ventoy_usb_recovery SHARED
     ventoy_block_io.c
     ventoy_jni_bridge.c
     ventoy_disk.c
-    ventoy_fat_adapter.c)
+    ventoy_fat_adapter.c
+    ventoy_fat_session.c)
 set_target_properties(ventoy_usb_recovery PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED YES
