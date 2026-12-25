@@ -1,0 +1,372 @@
+name: Android Foundation Regression
+
+on:
+  push:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  foundation:
+    name: Verify Android foundation and unit regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VENTOY_MANIFEST_SHA256: ''
+      ASAN_OPTIONS: abort_on_error=1:detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify project foundation
+        working-directory: Android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
+          import zipfile
+
+          required = [
+              'settings.gradle', 'build.gradle', 'gradle.properties',
+              'app/build.gradle', 'gradlew', 'gradlew.bat', '.gitignore',
+              'gradle/wrapper/gradle-wrapper.jar',
+              'gradle/wrapper/gradle-wrapper.properties',
+              'app/src/main/AndroidManifest.xml',
+              'app/src/main/cpp/CMakeLists.txt',
+              'app/src/main/cpp/usb_recovery.c',
+              'app/src/main/java/com/sumon/ventoy/NativeUsbRecovery.java',
+          ]
+          for name in required:
+              if not Path(name).is_file():
+                  raise SystemExit(f'Missing required file: {name}')
+
+          properties = Path('gradle/wrapper/gradle-wrapper.properties').read_text()
+          if not re.search(r'^distributionSha256Sum=[0-9a-f]{64}$', properties, re.M):
+              raise SystemExit('Missing or invalid Gradle distribution checksum')
+          with zipfile.ZipFile('gradle/wrapper/gradle-wrapper.jar') as jar:
+              if jar.testzip() is not None:
+                  raise SystemExit('Corrupt Gradle wrapper JAR')
+              if 'org/gradle/wrapper/GradleWrapperMain.class' not in jar.namelist():
+                  raise SystemExit('Missing Gradle wrapper entry point')
+
+          config = Path('app/build.gradle').read_text()
+          for key, value in [('minSdk', 28), ('targetSdk', 36), ('compileSdk', 36)]:
+              if not re.search(rf'\b{key}\s*=?\s*{value}\b', config):
+                  raise SystemExit(f'Unexpected {key}; expected {value}')
+
+          ns = '{http://schemas.android.com/apk/res/android}'
+          manifest = ET.parse('app/src/main/AndroidManifest.xml').getroot()
+          if not any(e.get(ns + 'name') == 'android.hardware.usb.host'
+                     and e.get(ns + 'required') == 'true'
+                     for e in manifest.findall('uses-feature')):
+              raise SystemExit('Required USB host feature missing')
+          for xml in Path('app/src/main/res').rglob('*.xml'):
+              ET.parse(xml)
+          print('Foundation structure and XML checks passed')
+          PY
+          test -x gradlew
+          bash -n gradlew
+      - name: Verify native source, JNI and preview safety contracts
+        working-directory: Android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          cpp = Path('app/src/main/cpp')
+          java = Path('app/src/main/java/com/sumon/ventoy')
+          tests = Path('app/src/test/java/com/sumon/ventoy')
+          cmake = (cpp / 'CMakeLists.txt').read_text()
+          for stem in ('ventoy_block_io', 'ventoy_disk', 'ventoy_fat_adapter',
+                       'ventoy_fat_session', 'ventoy_info', 'ventoy_partition',
+                       'ventoy_bootloader', 'ventoy_format', 'ventoy_efi',
+                       'ventoy_install', 'ventoy_update'):
+              for suffix in ('.c', '.h'):
+                  assert (cpp / (stem + suffix)).is_file(), stem + suffix
+              assert stem + '.c' in cmake, stem
+              assert Path('app/src/test/cpp', stem + '_test.c').is_file(), stem
+          bridge = (java / 'NativeVentoyBridge.java').read_text()
+          jni = (cpp / 'ventoy_jni_bridge.c').read_text()
+          declared = set(re.findall(r'\bnative\s+int\s+(\w+)\s*\(', bridge))
+          exported = set(re.findall(r'Java_com_sumon_ventoy_NativeVentoyBridge_(\w+)\s*\(', jni))
+          assert declared and declared == exported, (declared - exported, exported - declared)
+          for operation in ('preflightInstall', 'install', 'preflightUpdate', 'update'):
+              assert operation + 'WithIdentityNative' in declared
+          controller = (java / 'VentoyDeviceController.java').read_text()
+          assert re.search(r'private static final boolean NATIVE_PRODUCTION_ENABLED\s*=\s*false\s*;', controller)
+          for name in ('NativeVentoyBridgeTest', 'VentoyAssetManagerTest',
+                       'VentoyDeviceControllerTest', 'MainActivityTest'):
+              assert (tests / (name + '.java')).is_file(), name
+          config = Path('app/build.gradle').read_text()
+          for token in ('ventoyManifestSha256', 'VENTOY_MANIFEST_SHA256', 'manifest.properties'):
+              assert token in config, token
+          assets = Path('app/src/main/assets/ventoy')
+          assert not assets.exists() or not any(p.is_file() for p in assets.rglob('*')), 'Unexpected native assets in preview regression'
+          print('Native source and JNI symbol contracts verified')
+          PY
+      - name: Verify Python 3 and asset preparation script syntax
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -c 'import sys, gzip, hashlib, lzma, unittest; assert sys.version_info >= (3, 10)'
+          python3 -m py_compile scripts/prepare-ventoy-assets.py scripts/test-prepare-ventoy-assets.py
+          bash -n scripts/generate-ventoy-reference-images.sh
+
+      - name: Run unprivileged Ventoy asset preparation regressions
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          python3 -m unittest discover -s scripts -p 'test-prepare-ventoy-assets.py' -v
+
+      - name: Run native block I/O regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/test/cpp/ventoy_block_io_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run native disk inspection regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/test/cpp/ventoy_disk_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run native partition creation regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/test/cpp/ventoy_partition_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run native bootloader installation regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_bootloader.c \
+            app/src/test/cpp/ventoy_bootloader_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run native exFAT formatting and verification regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_format.c \
+            ../LinuxGUI/Ventoy2Disk/Lib/exfat/src/mkfs/uctc.c \
+            app/src/test/cpp/ventoy_format_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run native FAT adapter regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g -pthread \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/test/cpp/ventoy_fat_adapter_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run upstream FAT, EFI, installation and update regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          fatlib="../LinuxGUI/Ventoy2Disk/Lib/fat_io_lib"
+          printf '%s\n' '#define FAT_PRINTF(args) ((void)0)' > "$work/fat_config.h"
+          flags=(-std=c11 -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DFATFS_INC_WRITE_SUPPORT=0 -DFATFS_INC_FORMAT_SUPPORT=0
+            -DFATFS_DIR_LIST_SUPPORT=0 -I"$fatlib" -include "$work/fat_config.h")
+          objects=()
+          for source in fat_access fat_cache fat_filelib fat_format fat_misc fat_string fat_table fat_write; do
+            cc "${flags[@]}" -c "$fatlib/$source.c" -o "$work/$source.o"
+            objects+=("$work/$source.o")
+          done
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/test/cpp/ventoy_fat_session_test.c \
+            "${objects[@]}" -o "$work/fat_session_test"
+          "$work/fat_session_test"
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/main/cpp/ventoy_info.c \
+            app/src/test/cpp/ventoy_info_test.c \
+            "${objects[@]}" -o "$work/ventoy_info_test"
+          "$work/ventoy_info_test"
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/main/cpp/ventoy_efi.c \
+            app/src/test/cpp/ventoy_efi_test.c \
+            "${objects[@]}" -o "$work/ventoy_efi_test"
+          "$work/ventoy_efi_test"
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_bootloader.c \
+            app/src/main/cpp/ventoy_format.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/main/cpp/ventoy_efi.c \
+            app/src/main/cpp/ventoy_install.c \
+            ../LinuxGUI/Ventoy2Disk/Lib/exfat/src/mkfs/uctc.c \
+            app/src/test/cpp/ventoy_install_test.c \
+            "${objects[@]}" -o "$work/ventoy_install_test"
+          "$work/ventoy_install_test"
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/main/cpp/ventoy_info.c \
+            app/src/main/cpp/ventoy_bootloader.c \
+            app/src/main/cpp/ventoy_efi.c \
+            app/src/main/cpp/ventoy_update.c \
+            app/src/test/cpp/ventoy_update_test.c \
+            "${objects[@]}" -o "$work/ventoy_update_test"
+          "$work/ventoy_update_test"
+
+      - name: Verify Gradle wrapper execution
+        working-directory: Android
+        run: ./gradlew --no-daemon --version
+
+      - name: Install Android SDK and native toolchain
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(find "$sdk_root/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          fi
+          test -x "$sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
+          set -o pipefail
+          "$sdkmanager" --sdk_root="$sdk_root" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+
+      - name: Run Android unit regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          mkdir -p regression-logs
+          log="regression-logs/gradle.log"
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon testDebugUnitTest >"$log" 2>&1; then
+              cp "$log" "regression-logs/gradle-attempt-$attempt.log"
+              cat "$log"
+              exit 0
+            else
+              status=$?
+            fi
+            cp "$log" "regression-logs/gradle-attempt-$attempt.log"
+            cat "$log"
+            # Retry only Maven Central download rate limits, not test failures.
+            if [[ "$attempt" -eq 3 ]] ||
+               ! grep -E "Could not (GET|HEAD).*https://repo\.maven\.apache\.org/maven2/.*Received status code 429" "$log" >/dev/null ||
+               grep -E 'tests? completed, [1-9][0-9]* failed|[[:space:]]> .* FAILED$' "$log" | grep -v 'Task :app:testDebugUnitTest FAILED$' >/dev/null; then
+              exit "$status"
+            fi
+            delay=$((30 * attempt))
+            echo "Maven Central rate limit; retrying in ${delay}s (attempt $((attempt + 1))/3)"
+            sleep "$delay"
+          done
+
+      - name: Verify targeted regression suites executed
+        working-directory: Android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for name in ('NativeVentoyBridgeTest', 'VentoyAssetManagerTest',
+                       'VentoyDeviceControllerTest', 'MainActivityTest'):
+              path = Path('app/build/test-results/testDebugUnitTest', 'TEST-com.sumon.ventoy.' + name + '.xml')
+              suite = ET.parse(path).getroot()
+              assert int(suite.attrib['tests']) > int(suite.attrib.get('skipped', '0')), name
+              assert int(suite.attrib.get('failures', '0')) == 0, name
+              assert int(suite.attrib.get('errors', '0')) == 0, name
+          PY
+      - name: Upload regression diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Android-regression-diagnostics
+          path: |
+            Android/regression-logs/
+            Android/app/build/test-results/
+            Android/app/build/reports/
+          if-no-files-found: warn
+          retention-days: 3
