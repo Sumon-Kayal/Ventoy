@@ -322,6 +322,7 @@ public final class VentoyDeviceController implements AutoCloseable {
         public NativeSession open(UsbDevice device) throws Exception {
             VentoyAssetManager assets;
             try {assets=VentoyAssetManager.fromBuildConfig(runtimeAssets);}
+            catch(java.io.InterruptedIOException e){throw e;}
             catch(java.io.IOException e){throw new NativeOperationFailure(NativeFailureReason.ASSET_AUTHENTICATION,e.getMessage(),e);}
             UsbMassStorageTransport transport=openAvailableTransport(device,true);
             return new NativeSession() {
@@ -335,7 +336,8 @@ public final class VentoyDeviceController implements AutoCloseable {
                             NativeVentoyBridge.inspect(disk).partitionStyle:config.style;
                     VentoyAssetManager.PreparedAssets prepared;
                     try {prepared=assets.prepare(style,secureBoot,listener);}
-                    catch(java.io.IOException e){throw new NativeOperationFailure(NativeFailureReason.ASSET_AUTHENTICATION,e.getMessage(),e);}
+                    catch(java.io.InterruptedIOException e){throw e;}
+            catch(java.io.IOException e){throw new NativeOperationFailure(NativeFailureReason.ASSET_AUTHENTICATION,e.getMessage(),e);}
                     NativeVentoyBridge.InstallationPlan installPlan=config==null?null:
                             NativeVentoyBridge.preflightInstall(disk,config,prepared.nativeAssets,listener);
                     NativeVentoyBridge.UpdatePlan updatePlan=config!=null?null:
