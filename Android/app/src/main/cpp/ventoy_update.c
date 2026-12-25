@@ -17,6 +17,24 @@ static uint32_t update_crc32(const uint8_t *p,size_t n) {
 static void update_put32(uint8_t *p,uint32_t v) {
     for(unsigned i=0;i<4;++i) p[i]=(uint8_t)(v>>(8*i));
 }
+/* Authorize only the attribute byte and the two GPT checksum fields.
+ * Compare against the current sector immediately before each write. */
+static int write_gpt_repair_sector(const ventoy_android_block_io *io,
+    uint64_t lba,const uint8_t *desired,bool header) {
+    uint64_t n=io->sector_count;
+    if(n<68 || (header ? (lba!=1 && lba!=n-1)
+                       : (lba!=2 && lba!=n-33))) return -EPERM;
+    uint8_t old[512];
+    int rc=ventoy_android_read(io,lba,1,old);
+    if(rc) return rc;
+    for(unsigned j=0;j<512;++j) {
+        if(old[j]==desired[j]) continue;
+        if(header) {
+            if(!((j>=16 && j<20) || (j>=88 && j<92))) return -EPERM;
+        } else if(j!=183 || desired[j]!=(uint8_t)(old[j]|0x80)) return -EPERM;
+    }
+    return ventoy_android_write(io,lba,1,desired);
+}
 static int repair_gpt_attribute(const ventoy_android_block_io *io) {
     ventoy_android_disk_layout layout;
     int rc=ventoy_android_inspect_layout(io,&layout);
@@ -43,7 +61,7 @@ static int repair_gpt_attribute(const ventoy_android_block_io *io) {
     }
     /* Backup first; publish each header after its entry array. */
     for(unsigned i=0;i<2;++i) {
-        rc=ventoy_android_write(io,elba[i],32,entries);
+        rc=write_gpt_repair_sector(io,elba[i],entries,false);
         if(rc) return rc;
         rc=ventoy_android_flush(io);
         if(rc) return rc;
@@ -52,7 +70,7 @@ static int repair_gpt_attribute(const ventoy_android_block_io *io) {
             if(rc) return rc;
             if(memcmp(actual,entries+j*512,512)) return -EIO;
         }
-        rc=ventoy_android_write(io,hlba[i],1,headers[i]);
+        rc=write_gpt_repair_sector(io,hlba[i],headers[i],true);
         if(rc) return rc;
         rc=ventoy_android_flush(io);
         if(rc) return rc;
