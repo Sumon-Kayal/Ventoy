@@ -144,6 +144,7 @@ static void boot_region(const ventoy_android_exfat_layout *l,
     b[111] = 0x80;
     b[112] = (uint8_t)(((uint64_t)(l->root_first_cluster - 1) * 100) /
                        l->cluster_count);
+    memset(b + 120, 0xf4, 390);
     b[510] = 0x55; b[511] = 0xaa;
     for (unsigned i = 1; i <= 8; ++i)
         put32(region[i] + 508, UINT32_C(0xaa550000));
