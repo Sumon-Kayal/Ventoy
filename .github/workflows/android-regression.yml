@@ -76,6 +76,19 @@ jobs:
           PY
           test -x gradlew
           bash -n gradlew
+      - name: Run native block I/O regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/test/cpp/ventoy_block_io_test.c \
+            -o "$binary"
+          "$binary"
+
       - name: Verify Gradle wrapper execution
         working-directory: Android
         run: ./gradlew --no-daemon --version
