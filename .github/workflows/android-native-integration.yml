@@ -50,6 +50,8 @@ jobs:
     name: Pinned upstream release native install/update
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      native_manifest_sha256: ${{ steps.prepare.outputs.manifest_sha256 }}
     env:
       # Independently published by https://www.ventoy.net/en/download.html.
       # Review both values together when upgrading the pinned release.
@@ -70,6 +72,7 @@ jobs:
       - name: Run native asset producer regressions
         run: python3 -B Android/scripts/test-prepare-ventoy-assets.py -v
       - name: Download independently pinned upstream release and prepare assets
+        id: prepare
         shell: bash
         run: |
           set -euo pipefail
@@ -86,6 +89,7 @@ jobs:
           diff -qr "$RUNNER_TEMP/native-release-assets" "$RUNNER_TEMP/native-release-assets-repeat"
           digest=$(sha256sum "$RUNNER_TEMP/native-release-assets/manifest.properties" | cut -d ' ' -f1)
           echo "NATIVE_TEST_MANIFEST_SHA256=$digest" >> "$GITHUB_ENV"
+          echo "manifest_sha256=$digest" >> "$GITHUB_OUTPUT"
           {
             echo "### Authenticated upstream asset producer"
             echo "- Ventoy release: $VENTOY_VERSION"
@@ -125,6 +129,89 @@ jobs:
           path: ${{ runner.temp }}/native-release-integration/
           retention-days: 3
           if-no-files-found: error
+
+  native_boot:
+    name: Native ISO execution (${{ matrix.scheme }}, ${{ matrix.firmware }})
+    needs: upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [mbr, gpt]
+        firmware: [bios, uefi]
+    env:
+      SCHEME: ${{ matrix.scheme }}
+      FIRMWARE: ${{ matrix.firmware }}
+      MANIFEST_SHA256: ${{ needs.upstream.outputs.native_manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-release-images
+          path: ${{ runner.temp }}/native-images
+      - name: Install firmware and ISO fixture tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf tesseract-ocr tesseract-ocr-eng \
+            grub-common grub-pc-bin grub-efi-amd64-bin xorriso mtools exfatprogs
+      - name: Verify harness and compile unprivileged exFAT fixture writer
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          python3 -B Android/tests/test_native_boot_harness.py -v
+          fatlib=LinuxGUI/Ventoy2Disk/Lib/exfat/src/libexfat
+          cc -std=gnu11 -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -I"$fatlib" \
+            -c Android/tests/native_boot_fixture.c -o "$RUNNER_TEMP/fixture.o"
+          cc -std=gnu11 -D_FILE_OFFSET_BITS=64 -I"$fatlib" "$RUNNER_TEMP/fixture.o" \
+            "$fatlib"/*.c -o "$RUNNER_TEMP/native-boot-fixture"
+      - name: Build dual-firmware bootable GRUB ISO
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/native-observation"
+          bash Android/tests/build_native_boot_fixture.sh "$RUNNER_TEMP/ventoy-test.iso" \
+            | tee "$RUNNER_TEMP/native-observation/fixture.sha256"
+          xorriso -indev "$RUNNER_TEMP/ventoy-test.iso" -report_el_torito plain \
+            > "$RUNNER_TEMP/native-observation/fixture-boot.log" 2>&1
+          grep -E 'El Torito boot img.*BIOS' "$RUNNER_TEMP/native-observation/fixture-boot.log"
+          grep -E 'El Torito boot img.*UEFI' "$RUNNER_TEMP/native-observation/fixture-boot.log"
+      - name: Boot native install and update images and require ISO execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          observation="$RUNNER_TEMP/native-observation"
+          failed=0
+          for state in installed updated; do
+            image="$RUNNER_TEMP/$SCHEME-$state-boot.img"
+            if python3 -B Android/tests/native_boot_image.py \
+                --images "$RUNNER_TEMP/native-images" --commit "$GITHUB_SHA" \
+                --manifest-sha256 "$MANIFEST_SHA256" --scheme "$SCHEME" --state "$state" \
+                --fixture "$RUNNER_TEMP/ventoy-test.iso" --helper "$RUNNER_TEMP/native-boot-fixture" \
+                --fsck-exfat "$(command -v fsck.exfat)" --output "$image" \
+                > "$observation/$state.json" 2> "$observation/$state-prepare.log" &&
+               bash Android/tests/run_native_boot_case.sh "$image" "$FIRMWARE" "$observation/$state" \
+                2>&1 | tee "$observation/$state-execution.log"; then
+              echo "$SCHEME/$FIRMWARE/$state: ISO execution confirmed." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "$SCHEME/$FIRMWARE/$state: boot fixture failed." >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            fi
+          done
+          echo "UEFI uses non-enforcing OVMF. This GRUB ISO test does not establish OS ISO compatibility or Secure Boot qualification." >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-boot-${{ matrix.scheme }}-${{ matrix.firmware }}
+          path: |
+            ${{ runner.temp }}/native-observation/**/*.log
+            ${{ runner.temp }}/native-observation/**/*.ppm
+            ${{ runner.temp }}/native-observation/*.json
+            ${{ runner.temp }}/native-observation/*.sha256
+          retention-days: 3
+          if-no-files-found: warn
 
   authenticated:
     name: Authenticated file-backed native install/update

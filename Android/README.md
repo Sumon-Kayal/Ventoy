@@ -97,7 +97,9 @@ The expected debug APK location is `app/build/outputs/apk/debug/app-debug.apk`. 
 | `../.github/workflows/android-codeql.yml` | Java/Kotlin and native C/C++ security analysis |
 | `../.github/workflows/android-regression.yml` | Foundation integrity checks and unit tests |
 | `tests/run-native-image-integration.sh` | File-backed native integration and independent image inspection |
-| `../.github/workflows/android-native-integration.yml` | Automatic synthetic and pinned upstream release image tests; manual independently pinned artifact integration |
+| `../.github/workflows/android-native-integration.yml` | Automatic synthetic and pinned upstream release image tests, QEMU ISO execution matrix, manual independently pinned artifact integration |
+| `tests/native_boot_image.py`, `tests/native_boot_fixture.c` | Provenance-bound disposable exFAT fixture insertion and byte verification |
+| `tests/build_native_boot_fixture.sh`, `tests/native_verify_iso_boot.py` | GRUB ISO fixture and QMP/serial execution verification |
 
 ## Native architecture
 
@@ -182,6 +184,12 @@ bash tests/run-native-image-integration.sh --output /tmp/ventoy-native-integrati
 ```
 
 Choose an output path that does not already exist. This creates disposable regular files only, compiles with ASan/UBSan, and independently checks both partition schemes, exFAT boot geometry, EFI contents, UUID preservation and protected sectors. No loop or physical block devices are accessed. For an upstream asset test, supply `--assets /path/to/ventoy --manifest-sha256 <independently-trusted-digest>`. The automatic CI upstream job downloads Ventoy 1.1.19 using the official SHA-256 pinned in the workflow, executes the asset producer regressions, checks reproducible preparation, exercises the real native engine with those assets, and publishes `native-ventoy-assets`, `native-release-images` and diagnostic artifacts for three days. The derived digest is reported as test provenance, not an automatically trusted APK release anchor. The manual CI job retrieves a named same-repository asset artifact and requires an independently reviewed digest. Neither a synthetic nor a real-asset image run is evidence of firmware bootability.
+
+### Native-generated firmware boot regression
+
+After the automatic pinned upstream integration job succeeds, four matrix jobs consume its same-run image artifact and verify the source commit, manifest SHA-256, individual image SHA-256 and partition geometry. Each case tests both installed and updated images. The host helper copies the data partition to a private regular file, uses upstream libexfat to insert the fixture, remounts it read-only and verifies the payload, then runs independent read-only exFAT checking. Only after confirming that partition geometry, boot/core sectors and EFI bytes are unchanged does the harness publish a disposable QEMU image.
+
+The small dual-firmware GRUB rescue ISO contains a unique serial execution marker. QEMU runs with TCG, no networking and disposable snapshots; QMP screenshots and OCR identify Ventoy's menu and select the ISO. A pass requires the payload's execution marker on the guest serial output, not just a filename in the Ventoy menu. Diagnostics include the ISO digest, source image provenance, QEMU and serial logs, OCR and screenshots. Non-enforcing OVMF is used for UEFI. This verifies a specific bootable GRUB ISO if the matrix passes; it is not proof of Linux/Windows operating-system ISO compatibility, enrolled Secure Boot, or physical USB operation. The matrix is implemented; successful QEMU results must be verified on CI.
 
 ### Manual asset builds and boot verification
 
