@@ -113,6 +113,8 @@ struct fs_dir_ent
 //-----------------------------------------------------------------------------
 // Prototypes
 //-----------------------------------------------------------------------------
+/* Optional thread-local traversal guard: nonzero stops traversal. */
+void    fatfs_set_traversal_guard(int (*guard)(int corrupt));
 int     fatfs_init(struct fatfs *fs);
 uint32  fatfs_lba_of_cluster(struct fatfs *fs, uint32 Cluster_Number);
 int     fatfs_sector_reader(struct fatfs *fs, uint32 Startcluster, uint32 offset, uint8 *target);
