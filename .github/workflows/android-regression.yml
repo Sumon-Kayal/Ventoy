@@ -117,6 +117,31 @@ jobs:
             -o "$binary"
           "$binary"
 
+      - name: Run upstream FAT filesystem session regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          fatlib="../LinuxGUI/Ventoy2Disk/Lib/fat_io_lib"
+          printf '%s\n' '#define FAT_PRINTF(args) ((void)0)' > "$work/fat_config.h"
+          flags=(-std=c11 -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DFATFS_INC_WRITE_SUPPORT=0 -DFATFS_INC_FORMAT_SUPPORT=0
+            -DFATFS_DIR_LIST_SUPPORT=0 -I"$fatlib" -include "$work/fat_config.h")
+          objects=()
+          for source in fat_access fat_cache fat_filelib fat_format fat_misc fat_string fat_table fat_write; do
+            cc "${flags[@]}" -c "$fatlib/$source.c" -o "$work/$source.o"
+            objects+=("$work/$source.o")
+          done
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/test/cpp/ventoy_fat_session_test.c \
+            "${objects[@]}" -o "$work/fat_session_test"
+          "$work/fat_session_test"
+
       - name: Verify Gradle wrapper execution
         working-directory: Android
         run: ./gradlew --no-daemon --version
