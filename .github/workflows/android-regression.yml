@@ -2,9 +2,8 @@ name: Android Foundation Regression
 
 on:
   push:
-    branches: [android-release, Android-release, for-android-development]
   pull_request:
-    branches: [android-release, Android-release]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +11,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   foundation:
