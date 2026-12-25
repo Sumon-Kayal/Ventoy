@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include "ventoy_block_io.h"
+#include "ventoy_info.h"
 
 /* Synchronous, thread-local JNI adapter. Never retain these references
  * beyond the native invocation or transfer ownership of the USB device. */
@@ -150,4 +151,59 @@ Java_com_sumon_ventoy_NativeVentoyBridge_flushNative(
     };
     /* Do not reject cancellation: completed writes may need flushing. */
     return ventoy_android_flush(&io);
+}
+
+/* Java contract: inspectNative(device, String[1], long[7]) returns errno.
+ * Metadata order: style, data start/count, EFI start/count, reserved tail,
+ * Secure Boot status. Outputs are valid only on success. */
+JNIEXPORT jint JNICALL
+Java_com_sumon_ventoy_NativeVentoyBridge_inspectNative(
+        JNIEnv *env, jclass clazz, jobject device,
+        jobjectArray version_out, jlongArray metadata_out) {
+    (void)clazz;
+    if (!device || !version_out || !metadata_out ||
+        (*env)->GetArrayLength(env, version_out) != 1 ||
+        (*env)->GetArrayLength(env, metadata_out) != 7)
+        return -EINVAL;
+    jclass type = (*env)->GetObjectClass(env, device);
+    if (!type) return -EIO;
+    jmethodID blocks = (*env)->GetMethodID(env, type, "getBlockCount", "()J");
+    if (!blocks) return -EIO;
+    jmethodID size = (*env)->GetMethodID(env, type, "getBlockSize", "()I");
+    if (!size) return -EIO;
+    jmethodID read = (*env)->GetMethodID(env, type, "readBlocks", "(JI[BI)V");
+    if (!read) return -EIO;
+    (*env)->DeleteLocalRef(env, type);
+    jlong sectors = (*env)->CallLongMethod(env, device, blocks);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    jint sector_size = (*env)->CallIntMethod(env, device, size);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    if (sectors <= 0 || sector_size != 512) return -EINVAL;
+    java_block_context ctx = {env, device, read};
+    ventoy_android_block_io io = {
+        .context = &ctx,
+        .sector_count = (uint64_t)sectors,
+        .sector_size = (uint32_t)sector_size,
+        .read = java_read
+    };
+    ventoy_android_installation_info info;
+    int rc = ventoy_android_inspect_installation(&io, &info);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    if (rc) return rc;
+    jlong metadata[7] = {
+        (jlong)info.layout.style,
+        (jlong)info.layout.data_start,
+        (jlong)info.layout.data_sectors,
+        (jlong)info.layout.efi_start,
+        (jlong)info.layout.efi_sectors,
+        (jlong)info.layout.reserved_tail_sectors,
+        (jlong)info.secure_boot
+    };
+    jstring version = (*env)->NewStringUTF(env, info.version);
+    if (!version) return -ENOMEM;
+    (*env)->SetLongArrayRegion(env, metadata_out, 0, 7, metadata);
+    if (!(*env)->ExceptionCheck(env))
+        (*env)->SetObjectArrayElement(env, version_out, 0, version);
+    (*env)->DeleteLocalRef(env, version);
+    return (*env)->ExceptionCheck(env) ? -EIO : 0;
 }
