@@ -33,7 +33,7 @@ public final class VentoyDiskLayout {
         if (available <= tail + EFI_SECTORS + DATA_START)
             throw new IllegalArgumentException("Insufficient space for Ventoy partitions");
         long efiStart = (available - tail - EFI_SECTORS) / 8 * 8;
-        if (efiStart <= DATA_START)
+        if (efiStart - DATA_START < 8192)
             throw new IllegalArgumentException("Insufficient aligned data space");
         return new VentoyDiskLayout(scheme, sectors, efiStart);
     }
