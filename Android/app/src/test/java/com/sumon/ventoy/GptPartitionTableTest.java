@@ -50,16 +50,18 @@ public class GptPartitionTableTest {
             GptPartitionTable.verifyBackup(new ScsiBlockDevice(this));
         }
         public byte[] readCommand(byte[] cdb, int length) throws IOException {
-            if ((cdb[0] & 255) == 0x25)
+            if ((cdb[0] & 255) == 0x25) {
+                if (length != 8) throw new AssertionError("Unexpected capacity length");
                 return ByteBuffer.allocate(8).putInt(999).putInt(512).array();
+            }
             if ((cdb[0] & 255) != 0x28 || length != 512)
-                throw new IOException("Unexpected command");
+                throw new AssertionError("Unexpected command");
             int lba = ByteBuffer.wrap(cdb).getInt(2);
             if (lba == 1) return header.clone();
             if (lba == 2) return entries.clone();
             if (lba == 998) return backupEntries.clone();
             if (lba == 999) return backup.clone();
-            throw new IOException("Unexpected LBA");
+            throw new AssertionError("Unexpected LBA");
         }
         List<GptPartitionTable.Entry> read() throws IOException {
             return GptPartitionTable.read(new ScsiBlockDevice(this));
