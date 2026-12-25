@@ -76,4 +76,23 @@ final class NativeVentoyBridge {
 
     private static native int writeNative(ScsiBlockDevice device, long lba,
                                           int count, ByteBuffer source);
+
+    /** Flush completed writes, including after cancellation. Internal only. */
+    static void flush(ScsiBlockDevice device) throws IOException {
+        Objects.requireNonNull(device, "device");
+        if (device.getBlockSize() != 512 || device.getBlockCount() <= 0)
+            throw new IllegalArgumentException("Unsupported disk geometry");
+        if (!AVAILABLE) throw new IOException("Native Ventoy library unavailable");
+        int result;
+        try {
+            result = flushNative(device);
+        } catch (UnsatisfiedLinkError failure) {
+            throw new IOException("Native Ventoy flush binding unavailable", failure);
+        }
+        if (result != 0)
+            throw new IOException("Native cache flush failed: " + result
+                    + "; write durability unknown");
+    }
+
+    private static native int flushNative(ScsiBlockDevice device);
 }
