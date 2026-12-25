@@ -98,7 +98,7 @@ static void gpt_entry(uint8_t *p, const uint8_t *type, const uint8_t *guid,
     memcpy(p + 16, guid, 16);
     put64(p + 32, start);
     put64(p + 40, start + count - 1);
-    for (unsigned i = 0; name[i] && i < 36; ++i)
+    for (unsigned i = 0; i < 36 && name[i]; ++i)
         p[56 + 2 * i] = (uint8_t)name[i];
 }
 
