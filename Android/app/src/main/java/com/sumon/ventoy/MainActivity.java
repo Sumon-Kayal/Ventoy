@@ -27,6 +27,8 @@ public class MainActivity extends Activity {
     private Button nativeInstallPreview, nativeUpdatePreview;
     private TextView nativeAssetStatus;
     private boolean nativeAssetsReady, nativeOperation;
+    private long nativeGeneration;
+    private boolean activityStarted;
     private NativeVentoyBridge.InstallationInfo inspectedNative;
     private final android.os.Handler nativeHandler=new android.os.Handler(android.os.Looper.getMainLooper());
 
@@ -183,10 +185,12 @@ public class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        activityStarted=true;
         monitor.start();
     }
 
     @Override protected void onStop() {
+        activityStarted=false;
         monitor.close();
         if(nativeOperation) controller.cancelInstallation();
         if(nativeConfirmation!=null) nativeConfirmation.dismiss();
@@ -346,8 +350,6 @@ public class MainActivity extends Activity {
         },"ventoy-asset-check").start();
     }
 
-    long nativeNowMillis(){return android.os.SystemClock.elapsedRealtime();}
-
     static NativeVentoyBridge.InstallationConfiguration nativeConfiguration(
             VentoyDiskLayout.Scheme scheme,long reserve,boolean secure){
         java.util.Objects.requireNonNull(scheme);
@@ -406,6 +408,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    String typedNativeFailureMessage(VentoyDeviceController.NativeFailureReason reason,
+            String detail,boolean changed,boolean reviewed,boolean cancelled){
+        String message;
+        switch(reason){
+            case CONFIRMATION_REJECTED:
+                message=getString(reviewed?R.string.native_plan_reviewed:
+                        cancelled?R.string.native_plan_cancelled:R.string.native_operation_preview_only);
+                break;
+            case CONFIRMATION_EXPIRED: message=getString(R.string.native_plan_expired);break;
+            case CANCELLED: message=getString(R.string.native_plan_cancelled);break;
+            case DISCONNECTED: message=getString(R.string.native_plan_disconnected);break;
+            case PERMISSION_LOST: message=getString(R.string.usb_permission_lost);break;
+            case ASSET_AUTHENTICATION: message=getString(R.string.install_assets_unavailable,detail);break;
+            case PRODUCTION_DISABLED: message=getString(R.string.native_production_disabled);break;
+            default: message=getString(R.string.native_operation_failed,detail);break;
+        }
+        return changed || reason==VentoyDeviceController.NativeFailureReason.PARTIAL_FAILURE?
+                getString(R.string.native_operation_partial_failure,message):message;
+    }
+
     private boolean nativeReady(){
         return !destroyed && !inspecting && !topologyChanged && nativeAssetsReady &&
                 selected!=null && inspectedCapacity>0;
@@ -427,6 +449,7 @@ public class MainActivity extends Activity {
         try {
             if(scheme!=null) config=nativeConfiguration(scheme,reserve,secure);
         } catch(RuntimeException e){status.setText(getString(R.string.native_invalid_configuration,e.getMessage()));return;}
+        final long generation=++nativeGeneration;
         nativeOperation=true;inspecting=true;
         updatePreviewControls();refresh.setEnabled(false);inspectButton.setEnabled(false);
         RadioGroup group=(RadioGroup)deviceList.getChildAt(0);
@@ -436,14 +459,14 @@ public class MainActivity extends Activity {
         final NativeVentoyBridge.InstallationConfiguration requested=config;
         VentoyDeviceController.NativeCallback callback=new VentoyDeviceController.NativeCallback(){
             private boolean reviewed, cancelled;
-            private boolean planShown;
-            private long shownAt;
+            private boolean current(){return !destroyed && nativeOperation && generation==nativeGeneration;}
             public void onPlan(VentoyDeviceController.NativeApproval approval){
-                if(destroyed || topologyChanged || !device.equals(selected)){
+                if(!current() || !activityStarted || topologyChanged || !device.equals(selected) || bytes!=inspectedCapacity){
                     controller.approveNative(approval,false);return;
                 }
                 NativeVentoyBridge.InstallationPlan i=approval.installation;
                 NativeVentoyBridge.UpdatePlan u=approval.update;
+                if((i==null)==(u==null)){controller.approveNative(approval,false);return;}
                 long sectors=i!=null?i.diskSectors:u.diskSectors;
                 if(bytes%512!=0 || sectors!=bytes/512){
                     controller.approveNative(approval,false);return;
@@ -452,28 +475,29 @@ public class MainActivity extends Activity {
                 nativeConfirmation=new AlertDialog.Builder(MainActivity.this)
                         .setTitle(getString(R.string.native_plan_title)).setMessage(message)
                         .setPositiveButton(getString(R.string.native_plan_review_complete),(d,w)->{
-                            reviewed=true;controller.approveNative(approval,false);
-                        }).setNegativeButton(android.R.string.cancel,(d,w)->{cancelled=true;controller.approveNative(approval,false);})
-                        .setOnCancelListener(d->{cancelled=true;controller.approveNative(approval,false);}).create();
+                            if(current()){reviewed=true;controller.approveNative(approval,false);}
+                        }).setNegativeButton(android.R.string.cancel,(d,w)->{if(current()){cancelled=true;controller.approveNative(approval,false);}})
+                        .setOnCancelListener(d->{if(current()){cancelled=true;controller.approveNative(approval,false);}}).create();
                 nativeConfirmation.show();
-                planShown=true;
-                shownAt=nativeNowMillis();
             }
             public void onProgress(String stage){
-                if(!destroyed && liveInstallation!=null) liveInstallation.stage(stage);
+                if(current() && activityStarted && liveInstallation!=null) liveInstallation.stage(stage);
             }
             public void onSuccess(){finish(false,getString(R.string.native_operation_unexpected_success));}
             public void onFailure(String message,boolean changed){
-                NativeOutcome outcome=changed?NativeOutcome.PARTIAL_FAILURE:
-                        topologyChanged?NativeOutcome.DISCONNECTED:
-                        reviewed?NativeOutcome.REVIEWED:
-                        cancelled?NativeOutcome.CANCELLED:
-                        planShown && nativeNowMillis()-shownAt>=60000?NativeOutcome.EXPIRED:
-                        NativeOutcome.FAILED;
-                finish(false,nativeOutcomeMessage(outcome,message));
+                onFailure(VentoyDeviceController.NativeFailureReason.EXECUTION,message,changed);
+            }
+            @Override public void onFailure(VentoyDeviceController.NativeFailureReason reason,
+                    String message,boolean changed){
+                if(!current()) return;
+                if(reason==VentoyDeviceController.NativeFailureReason.ASSET_AUTHENTICATION){
+                    nativeAssetsReady=false;
+                    nativeAssetStatus.setText(R.string.native_assets_unavailable);
+                }
+                finish(false,typedNativeFailureMessage(reason,message,changed,reviewed,cancelled));
             }
             private void finish(boolean changed,String message){
-                if(destroyed) return;
+                if(!current()) return;
                 if(nativeConfirmation!=null){nativeConfirmation.dismiss();nativeConfirmation=null;}
                 if(liveInstallation!=null){liveInstallation.dismiss();liveInstallation=null;}
                 nativeOperation=false;
@@ -537,6 +561,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        nativeGeneration++;
         nativeHandler.removeCallbacksAndMessages(null);
         if(nativeConfirmation!=null) nativeConfirmation.dismiss();
         if (liveInstallation != null) liveInstallation.dismiss();
