@@ -283,7 +283,12 @@ int fatfs_sector_reader(struct fatfs *fs, uint32 start_cluster, uint32 offset, u
     else if (lba != fs->currentsector.address)
     {
         fs->currentsector.address = lba;
-        return fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1);
+        if (!fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1))
+            {
+                fs->currentsector.address = FAT32_INVALID_CLUSTER;
+                return 0;
+            }
+            return 1;
     }
     else
         return 1;
@@ -317,7 +322,12 @@ int fatfs_read_sector(struct fatfs *fs, uint32 cluster, uint32 sector, uint8 *ta
             fs->currentsector.address = lba;
 
             // Read from disk
-            return fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1);
+            if (!fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1))
+            {
+                fs->currentsector.address = FAT32_INVALID_CLUSTER;
+                return 0;
+            }
+            return 1;
         }
     }
     // FAT16/32 Other
@@ -338,7 +348,12 @@ int fatfs_read_sector(struct fatfs *fs, uint32 cluster, uint32 sector, uint8 *ta
             fs->currentsector.address = fatfs_lba_of_cluster(fs, cluster)+sector;
 
             // Read from disk
-            return fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1);
+            if (!fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1))
+            {
+                fs->currentsector.address = FAT32_INVALID_CLUSTER;
+                return 0;
+            }
+            return 1;
         }
     }
 }
