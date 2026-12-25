@@ -253,22 +253,26 @@ public class MainActivity extends Activity {
                 partition.setText(getString(R.string.partition_value, result.partitionStyle));
                 ventoy.setText(getString(R.string.ventoy_value, result.status));
                 if (metadata != null) {
-                    partition.setText(getString(R.string.partition_value, metadata.partitionStyle));
-                    String secureBoot;
+                    partition.setText(getString(R.string.partition_value,
+                            getString(metadata.partitionStyle == NativeVentoyBridge.PartitionStyle.MBR
+                                    ? R.string.partition_mbr : R.string.partition_gpt)));
+                    int secureBoot;
                     switch (metadata.secureBoot) {
-                        case ENABLED: secureBoot = "Enabled"; break;
-                        case DISABLED: secureBoot = "Disabled"; break;
-                        default: secureBoot = "Unknown"; break;
+                        case ENABLED: secureBoot = R.string.native_secure_boot_enabled; break;
+                        case DISABLED: secureBoot = R.string.native_secure_boot_disabled; break;
+                        default: secureBoot = R.string.native_secure_boot_unknown; break;
                     }
-                    nativeDetails.setText("Installed Ventoy version: " + metadata.version
-                            + "\nSecure Boot configuration: " + secureBoot
-                            + "\nReserved disk space: " + Formatter.formatFileSize(
-                                    MainActivity.this, metadata.reservedTailSectors * 512L)
-                            + "\nEFI file markers only; bootability is not verified.");
+                    nativeDetails.setText(getString(R.string.native_inspection_details,
+                            getString(R.string.native_ventoy_version, metadata.version),
+                            getString(R.string.native_secure_boot_configuration, getString(secureBoot)),
+                            getString(R.string.native_reserved_space, Formatter.formatFileSize(
+                                    MainActivity.this, metadata.reservedTailSectors * 512L)),
+                            getString(R.string.native_inspection_disclaimer)));
                     nativeDetails.setVisibility(View.VISIBLE);
                 } else if (warning != null) {
-                    nativeDetails.setText("Native inspection incomplete: " + warning
-                            + "\nInstallation identification remains heuristic.");
+                    nativeDetails.setText(getString(R.string.native_inspection_warning_details,
+                            getString(R.string.native_inspection_warning, warning),
+                            getString(R.string.native_inspection_heuristic)));
                     nativeDetails.setVisibility(View.VISIBLE);
                 }
                 status.setText(getString(R.string.inspection_complete));
