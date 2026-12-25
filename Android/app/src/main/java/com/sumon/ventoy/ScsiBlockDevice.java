@@ -141,6 +141,20 @@ public final class ScsiBlockDevice {
         }
     }
 
+    // Internal cache flush; deliberately available after cancellation.
+    void flushCache() throws IOException {
+        if (writer == null) throw new IOException("Write access unavailable");
+        synchronized (commandLock) {
+            try {
+                writer.synchronizeCache();
+            } catch (IOException failure) {
+                throw new IOException("Cache synchronization failed; write durability unknown",
+                        failure instanceof UsbMassStorageTransport.CommandFailedException
+                                ? describeFailure((UsbMassStorageTransport.CommandFailedException) failure) : failure);
+            }
+        }
+    }
+
     // Flush and verify every written block before reporting success.
     void writeBlocksVerified(long first, int count, byte[] source, int offset) throws IOException {
         synchronized (commandLock) {
