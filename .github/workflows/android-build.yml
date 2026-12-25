@@ -83,6 +83,9 @@ jobs:
           fsck_exfat="$(command -v fsck.exfat)"
           test -x "$fsck_exfat"
           echo "VENTOY_FSCK_EXFAT=$fsck_exfat" >> "$GITHUB_ENV"
+      - name: Test boot verifier
+        working-directory: Android/tools
+        run: python3 -m unittest test_verify_qemu_boot
       - name: Build and test
         working-directory: Android
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
@@ -127,8 +130,8 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  boot-observation:
-    name: Boot screenshot capture (manual menu verification required)
+  boot-verification:
+    name: Verify Ventoy boot menu
     needs: build
     if: github.event_name == 'workflow_dispatch' && inputs.ventoy_version != '' && inputs.ventoy_sha256 != ''
     runs-on: ubuntu-latest
@@ -152,8 +155,8 @@ jobs:
       - name: Install emulator
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 ovmf xvfb tesseract-ocr tesseract-ocr-eng
-      - name: Observe boot and capture screen
+          sudo apt-get install -y qemu-system-x86 ovmf tesseract-ocr tesseract-ocr-eng xorriso exfatprogs
+      - name: Verify boot menu
         env:
           SCHEME: ${{ matrix.scheme }}
           FIRMWARE: ${{ matrix.firmware }}
@@ -162,19 +165,21 @@ jobs:
           set -euo pipefail
           mkdir -p observation
           cp images/ventoy-"$SCHEME".img observation/disk.img
+          bash Android/tools/prepare_boot_fixture.sh observation/disk.img
           args=(-machine 'q35,accel=tcg' -m 1024 -nic none -snapshot -display none
                 -drive 'file=observation/disk.img,format=raw,if=none,id=stick'
                 -device qemu-xhci -device 'usb-storage,drive=stick,bootindex=1'
-                -monitor stdio -no-reboot)
+                -monitor none -qmp unix:observation/qmp.sock,server=on,wait=off -no-reboot)
           if [[ "$FIRMWARE" == uefi ]]; then
             cp /usr/share/OVMF/OVMF_VARS_4M.fd observation/vars.fd
             args+=(-drive 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd'
                    -drive 'if=pflash,format=raw,file=observation/vars.fd')
           fi
-          { sleep 45; printf 'screendump observation/screen.ppm\nquit\n'; } |
-            timeout 75 qemu-system-x86_64 "${args[@]}" > observation/qemu.log 2>&1
-          test -s observation/screen.ppm
-          echo "Screenshot capture only: boot success is NOT verified. Inspect the artifact for the Ventoy menu before claiming bootability." >> "$GITHUB_STEP_SUMMARY"
+          qemu-system-x86_64 "${args[@]}" > observation/qemu.log 2>&1 &
+          qemu_pid=$!
+          trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
+          python3 Android/tools/verify_qemu_boot.py --socket observation/qmp.sock --output observation --timeout 120
+          echo "Ventoy menu and ISO fixture detected by OCR; ISO execution and physical USB boot are not verified." >> "$GITHUB_STEP_SUMMARY"
       - name: Upload boot observation
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -183,4 +188,5 @@ jobs:
           path: |
             observation/screen.ppm
             observation/qemu.log
+            observation/ocr.log
           retention-days: 3
