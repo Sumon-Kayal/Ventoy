@@ -44,3 +44,8 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ventoy_fat_config.h"
 target_compile_options(ventoy_fatlib PRIVATE
     -include "${CMAKE_CURRENT_BINARY_DIR}/ventoy_fat_config.h")
 target_link_libraries(ventoy_usb_recovery PRIVATE ventoy_fatlib)
+
+# Compile the original exFAT Unicode upcase asset exactly once.
+# Keep upstream source and licensing intact; no generated or copied table.
+target_sources(ventoy_usb_recovery PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../LinuxGUI/Ventoy2Disk/Lib/exfat/src/mkfs/uctc.c")
