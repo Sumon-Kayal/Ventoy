@@ -487,7 +487,8 @@ public final class VentoyDeviceController implements AutoCloseable {
                     error=e.getMessage()==null?"Native operation failed":e.getMessage();
                     if(e instanceof NativeOperationFailure) reason=((NativeOperationFailure)e).reason;
                     else if(destructive && reason!=NativeFailureReason.CLEANUP) reason=NativeFailureReason.PARTIAL_FAILURE;
-                    if(reason!=NativeFailureReason.CLEANUP && reason!=NativeFailureReason.PARTIAL_FAILURE){
+                    if(reason!=NativeFailureReason.CLEANUP && reason!=NativeFailureReason.PARTIAL_FAILURE
+                            && reason!=NativeFailureReason.ASSET_AUTHENTICATION){
                         if(closed || cancelInstall || e instanceof InterruptedException) reason=NativeFailureReason.CANCELLED;
                         else if(!nativeDependencies.attached(device)) reason=nativeDependencies.unavailableReason(device);
                     }
