@@ -374,6 +374,11 @@ public final class VentoyDeviceController implements AutoCloseable {
         }
     }
 
+    long remainingConfirmationMillis(NativeApproval approval) {
+        if (approval == null || approval != pendingNative) return 0;
+        return Math.max(0L, approval.deadline - nativeDependencies.nowMillis());
+    }
+
     // Library availability is established by successful native preflight,
     // not merely by the presence of a shared library or asset manifest.
     boolean nativeAssetsAvailable() {
