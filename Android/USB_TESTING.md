@@ -76,7 +76,7 @@ Repeat with zero and nonzero reserved space, multiple drive capacities, supporte
 | --- | --- |
 | Fresh installation | Nonzero new 16-byte Ventoy UUID at sector-zero offsets 384–399 |
 | Repeated fresh installation | New UUID, not copied from the reference image |
-| Update | Existing UUID and sector-zero bytes 440–511 unchanged |
+| Update | Existing UUID and sector-zero bytes 440–511 unchanged except MBR byte 446 may be repaired to 0x80 |
 | MBR core | LBA 1 through 2047 matches the authenticated core |
 | GPT core | LBA 34 through 2047 matches the authenticated core, including GPT-specific patches |
 | GPT metadata | Valid primary and backup headers, entry arrays and CRCs |
@@ -85,7 +85,7 @@ Repeat with zero and nonzero reserved space, multiple drive capacities, supporte
 | Reserved tail | Matches approved geometry; unchanged by update |
 | Update data preservation | Entire data partition hash and representative file hashes unchanged |
 
-Capture full before/after disk images where practical, using a separate trusted computer and unmounted media. Compare update images sector by sector: changes must be limited to the authorized EFI partition, scheme-specific core region and bootstrap bytes, with the existing UUID preserved. Validate the approved geometry against independent partition inspection. Include sentinel files and nonzero reserved-tail patterns. Reject unexpected differences; do not repair before preserving evidence.
+Capture full before/after disk images where practical, using a separate trusted computer and unmounted media. Compare update images sector by sector: changes must be limited to the authorized EFI partition, scheme-specific core region below LBA 2040 and bootstrap bytes, plus only MBR byte 446 repaired to 0x80 or GPT VTOYEFI attribute bit 63 and corresponding entry-array and header CRCs in both GPT copies. Preserve LBAs 2040–2047 and the existing UUID. Validate the approved geometry against independent partition inspection. Include sentinel files and nonzero reserved-tail patterns. Reject unexpected differences; do not repair before preserving evidence.
 
 ## Trust and failure qualification
 
@@ -122,7 +122,7 @@ Keep both public write gates disabled until all of the following are evidenced f
 - Independent MBR/GPT, exFAT, EFI, bootloader and UUID verification.
 - Successful applicable BIOS/UEFI and actual ISO boot tests before and after updates.
 - Physical USB qualification, including cancellation, disconnection, permission loss and partial failure handling.
-- Verified update preservation of data, partition metadata, UUID and reserved space.
+- Verified update preservation of data, partition metadata (except the exact repairs above), UUID and reserved space.
 - Review of exclusive access, single-use approvals, lifecycle handling and cleanup.
 - Resolution of outstanding safety defects and explicit maintainer approval of any production-gate change.
 
