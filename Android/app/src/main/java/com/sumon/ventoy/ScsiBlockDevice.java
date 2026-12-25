@@ -44,23 +44,9 @@ public final class ScsiBlockDevice {
         this.writer = writer;
         this.transport = java.util.Objects.requireNonNull(transport);
         this.commandLock = java.util.Objects.requireNonNull(commandLock);
-        byte[] cdb = new byte[10];
-        cdb[0] = 0x25;
-        byte[] capacity = readCommand(cdb, 8);
-        if (capacity.length != 8) throw new IOException("Incomplete READ CAPACITY response");
-        ByteBuffer data = ByteBuffer.wrap(capacity).order(ByteOrder.BIG_ENDIAN);
-        long last = Integer.toUnsignedLong(data.getInt());
-        int size = data.getInt();
-        if (last == 0xffffffffL) {
-            ByteBuffer extended = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN);
-            extended.put((byte) 0x9e).put((byte) 0x10);
-            extended.putInt(10, 32);
-            byte[] response = readCommand(extended.array(), 32);
-            if (response.length < 12) throw new IOException("Incomplete READ CAPACITY(16) response");
-            ByteBuffer large = ByteBuffer.wrap(response).order(ByteOrder.BIG_ENDIAN);
-            last = large.getLong();
-            size = large.getInt();
-        }
+        long[] geometry = discoverCapacity();
+        long last = geometry[0];
+        int size = (int) geometry[1];
         if (last < 0 || last == Long.MAX_VALUE)
             throw new IOException("Unsupported unsigned disk capacity");
         blockCount = last + 1;
@@ -69,6 +55,63 @@ public final class ScsiBlockDevice {
             throw new IOException("Unsupported logical block size");
         if (blockCount > Long.MAX_VALUE / blockSize)
             throw new IOException("Disk capacity exceeds supported range");
+    }
+
+    // Retry only initial, nondestructive discovery for transient readiness.
+    // Restart both capacity commands after UNIT ATTENTION; the medium may have changed.
+    private long[] discoverCapacity() throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            if (Thread.currentThread().isInterrupted())
+                throw new java.io.InterruptedIOException("Capacity discovery cancelled");
+            try {
+                byte[] cdb = new byte[10];
+                cdb[0] = 0x25;
+                byte[] capacity = readCommand(cdb, 8);
+                if (capacity.length != 8) throw new IOException("Incomplete READ CAPACITY response");
+                ByteBuffer data = ByteBuffer.wrap(capacity).order(ByteOrder.BIG_ENDIAN);
+                long last = Integer.toUnsignedLong(data.getInt());
+                int size = data.getInt();
+                if (last == 0xffffffffL) {
+                    ByteBuffer extended = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN);
+                    extended.put((byte) 0x9e).put((byte) 0x10);
+                    extended.putInt(10, 32);
+                    byte[] response = readCommand(extended.array(), 32);
+                    if (response.length < 12) throw new IOException("Incomplete READ CAPACITY(16) response");
+                    ByteBuffer large = ByteBuffer.wrap(response).order(ByteOrder.BIG_ENDIAN);
+                    last = large.getLong();
+                    size = large.getInt();
+                }
+                return new long[]{last, size};
+            } catch (SenseFailure failure) {
+                if (attempt >= 3 || !failure.transientDiscovery()) throw failure;
+                try {
+                    // A bounded pause helps devices which are still becoming ready.
+                    Thread.sleep(failure.key == 2 ? 200L : 25L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    java.io.InterruptedIOException cancelled =
+                            new java.io.InterruptedIOException("Capacity discovery cancelled");
+                    cancelled.initCause(failure);
+                    throw cancelled;
+                }
+            }
+        }
+    }
+
+    private static final class SenseFailure extends IOException {
+        final int key, asc, ascq;
+
+        SenseFailure(int key, int asc, int ascq, IOException cause) {
+            super(String.format(java.util.Locale.ROOT,
+                    "SCSI failure: key=%02x ASC=%02x ASCQ=%02x", key, asc, ascq), cause);
+            this.key = key;
+            this.asc = asc;
+            this.ascq = ascq;
+        }
+
+        boolean transientDiscovery() {
+            return key == 6 || (key == 2 && asc == 4 && ascq == 1);
+        }
     }
 
     private byte[] readCommand(byte[] cdb, int length) throws IOException {
@@ -92,7 +135,8 @@ public final class ScsiBlockDevice {
         }
         int format = sense.length == 0 ? 0 : sense[0] & 0x7f;
         int key, asc, ascq;
-        if ((format == 0x70 || format == 0x71) && sense.length >= 14) {
+        if ((format == 0x70 || format == 0x71) && sense.length >= 14
+                && (sense[7] & 0xff) >= 6) {
             key = sense[2] & 0x0f;
             asc = sense[12] & 0xff;
             ascq = sense[13] & 0xff;
@@ -103,8 +147,7 @@ public final class ScsiBlockDevice {
         } else {
             return new IOException("SCSI command failed; invalid sense response", failure);
         }
-        return new IOException(String.format(java.util.Locale.ROOT,
-                "SCSI failure: key=%02x ASC=%02x ASCQ=%02x", key, asc, ascq), failure);
+        return new SenseFailure(key, asc, ascq, failure);
     }
 
     public long getBlockCount() { return blockCount; }
@@ -138,6 +181,20 @@ public final class ScsiBlockDevice {
             first += chunk;
             count -= chunk;
             offset += bytes;
+        }
+    }
+
+    // Internal cache flush; deliberately available after cancellation.
+    void flushCache() throws IOException {
+        if (writer == null) throw new IOException("Write access unavailable");
+        synchronized (commandLock) {
+            try {
+                writer.synchronizeCache();
+            } catch (IOException failure) {
+                throw new IOException("Cache synchronization failed; write durability unknown",
+                        failure instanceof UsbMassStorageTransport.CommandFailedException
+                                ? describeFailure((UsbMassStorageTransport.CommandFailedException) failure) : failure);
+            }
         }
     }
 
@@ -180,6 +237,7 @@ public final class ScsiBlockDevice {
         if (count == 0) return;
         synchronized (commandLock) {
             int maxBlocks = 16384 / blockSize;
+            boolean completedWrite = false;
             while (count > 0) {
                 int chunk = Math.min(count, maxBlocks);
                 boolean extended = first > 0xffffffffL || chunk - 1L > 0xffffffffL - first;
@@ -193,11 +251,24 @@ public final class ScsiBlockDevice {
                 }
                 int bytes = chunk * blockSize;
                 byte[] payload = java.util.Arrays.copyOfRange(source, offset, offset + bytes);
-                if (Thread.currentThread().isInterrupted())
-                    throw new IOException("Write cancelled at LBA " + first
-                            + "; disk contents may have changed");
+                if (Thread.currentThread().isInterrupted()) {
+                    IOException cancelled = new java.io.InterruptedIOException(
+                            "Write cancelled at LBA " + first + "; disk contents may have changed");
+                    if (completedWrite) {
+                        // Only flush known completed writes; never replay a write.
+                        try {
+                            flushCache();
+                        } catch (IOException flushFailure) {
+                            cancelled.addSuppressed(flushFailure);
+                        } finally {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    throw cancelled;
+                }
                 try {
                     writer.writeCommand(cdb.array(), payload);
+                    completedWrite = true;
                 } catch (IOException failure) {
                     throw new IOException("Write failed at LBA " + first
                             + "; disk contents may have changed",

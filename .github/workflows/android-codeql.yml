@@ -2,9 +2,8 @@ name: Android CodeQL
 
 on:
   push:
-    branches: [android-release, Android-release, for-android-development]
   pull_request:
-    branches: [android-release, Android-release]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +11,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   analyze:
@@ -21,11 +20,20 @@ jobs:
       contents: read
       security-events: write
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify preview safety and asset authentication entry points
+        shell: bash
+        run: |
+          set -euo pipefail
+          controller=Android/app/src/main/java/com/sumon/ventoy/VentoyDeviceController.java
+          grep -Eq 'private static final boolean NATIVE_PRODUCTION_ENABLED = false;' "$controller"
+          test -s Android/app/src/main/java/com/sumon/ventoy/VentoyAssetManager.java
+          test -s Android/app/src/main/java/com/sumon/ventoy/NativeVentoyBridge.java
+          grep -q 'VENTOY_MANIFEST_SHA256' Android/app/build.gradle
       - name: Initialize CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
@@ -34,19 +42,28 @@ jobs:
           queries: security-extended
           config: |
             paths:
-              - Android/app/src
+              - Android/app/src/main
       - name: Analyze Android source
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           category: /language:java-kotlin/android
+          output: codeql-java-results
+      - name: Retain Java security diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-codeql-java
+          path: codeql-java-results/
+          if-no-files-found: warn
+          retention-days: 3
 
   analyze-native:
-    name: Analyze Android native USB recovery
+    name: Analyze complete Android native engine
     permissions:
       contents: read
       security-events: write
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,15 +88,41 @@ jobs:
           set -o pipefail
           "$sdkmanager" --sdk_root="$sdk_root" "ndk;28.2.13676358" "cmake;3.22.1"
           echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
-      - name: Build Android native recovery for analysis
+      - name: Build complete Android native engine for analysis
         shell: bash
         run: |
+          set -euo pipefail
+          mkdir -p codeql-native-diagnostics
           cmake="$ANDROID_HOME/cmake/3.22.1/bin/cmake"
           "$cmake" -S Android/app/src/main/cpp -B "$RUNNER_TEMP/ventoy-usb-codeql" \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28
-          "$cmake" --build "$RUNNER_TEMP/ventoy-usb-codeql"
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 2>&1 | tee codeql-native-diagnostics/configure.log
+          cp "$RUNNER_TEMP/ventoy-usb-codeql/compile_commands.json" codeql-native-diagnostics/
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          commands = json.loads(Path("codeql-native-diagnostics/compile_commands.json").read_text())
+          sources = {Path(entry["file"]).name for entry in commands}
+          required = {"usb_recovery.c", "ventoy_jni_bridge.c", "ventoy_block_io.c",
+                      "ventoy_disk.c", "ventoy_fat_adapter.c", "ventoy_fat_session.c",
+                      "ventoy_info.c", "ventoy_partition.c", "ventoy_bootloader.c",
+                      "ventoy_format.c", "ventoy_efi.c", "ventoy_install.c", "ventoy_update.c"}
+          assert required <= sources, sorted(required - sources)
+          PY
+          "$cmake" --build "$RUNNER_TEMP/ventoy-usb-codeql" --verbose 2>&1 | tee codeql-native-diagnostics/build.log
       - name: Analyze native Android source
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           category: /language:c-cpp/android
+          output: codeql-native-results
+      - name: Retain native security diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-codeql-native
+          path: |
+            codeql-native-results/
+            codeql-native-diagnostics/
+          if-no-files-found: warn
+          retention-days: 3

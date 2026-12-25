@@ -10,9 +10,10 @@ import java.util.List;
 public final class PartitionTable {
     public enum Kind { UNKNOWN, MBR, GPT_CANDIDATE }
     public static final class Entry {
-        public final int type;
+        public final int index, type;
         public final long firstLba, blockCount;
-        private Entry(int type, long firstLba, long blockCount) {
+        private Entry(int index, int type, long firstLba, long blockCount) {
+            this.index = index;
             this.type = type;
             this.firstLba = firstLba;
             this.blockCount = blockCount;
@@ -36,16 +37,37 @@ public final class PartitionTable {
         boolean protective = false;
         for (int i = 0; i < 4; i++) {
             int offset = 446 + 16 * i;
+            int boot = sector[offset] & 255;
             int type = sector[offset + 4] & 255;
+            if (boot != 0 && boot != 0x80)
+                throw new IOException("Invalid MBR boot indicator");
             long first = Integer.toUnsignedLong(data.getInt(offset + 8));
             long count = Integer.toUnsignedLong(data.getInt(offset + 12));
-            if (type == 0 && count == 0 && first == 0) continue;
+            if (type == 0 && count == 0 && first == 0 && boot == 0) continue;
             if (type == 0 || count == 0)
                 throw new IOException("Inconsistent MBR partition entry");
-            if (first == 0 || first >= device.getBlockCount() || count > device.getBlockCount() - first)
+            if (first == 0 || first >= device.getBlockCount() || count > device.getBlockCount() - first
+                    || count > 0x100000000L - first)
                 throw new IOException("Invalid MBR partition bounds");
-            protective |= type == 0xee;
-            entries.add(new Entry(type, first, count));
+            if (type == 0xee) {
+                if (protective || boot != 0 || first != 1
+                        || count != Math.min(device.getBlockCount() - 1, 0xffffffffL))
+                    throw new IOException("Invalid GPT protective MBR");
+                protective = true;
+            }
+            entries.add(new Entry(i, type, first, count));
+        }
+        // Hybrid aliases may cover the protective record, but may not overlap
+        // one another. Only read-only GPT inspection supports hybrid MBRs.
+        for (int i = 0; i < entries.size(); i++) {
+            Entry a = entries.get(i);
+            for (int j = i + 1; j < entries.size(); j++) {
+                Entry b = entries.get(j);
+                if (a.type == 0xee || b.type == 0xee) continue;
+                if (a.firstLba < b.firstLba + b.blockCount
+                        && b.firstLba < a.firstLba + a.blockCount)
+                    throw new IOException("Overlapping MBR partitions");
+            }
         }
         if (protective && device.getBlockCount() > 1) {
             device.readBlocks(1, 1, sector, 0);
@@ -53,16 +75,6 @@ public final class PartitionTable {
             for (int i = 0; i < signature.length; i++)
                 if (sector[i] != signature[i]) throw new IOException("Missing GPT header signature");
             return new PartitionTable(Kind.GPT_CANDIDATE, entries);
-        }
-        // Protective and hybrid MBRs are validated by the GPT parser instead.
-        for (int i = 0; i < entries.size(); i++) {
-            Entry a = entries.get(i);
-            for (int j = i + 1; j < entries.size(); j++) {
-                Entry b = entries.get(j);
-                if (a.firstLba < b.firstLba + b.blockCount
-                        && b.firstLba < a.firstLba + a.blockCount)
-                    throw new IOException("Overlapping MBR partitions");
-            }
         }
         return new PartitionTable(Kind.MBR, entries);
     }

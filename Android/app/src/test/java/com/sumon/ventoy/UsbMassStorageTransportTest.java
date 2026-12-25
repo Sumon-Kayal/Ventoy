@@ -261,4 +261,30 @@ public class UsbMassStorageTransportTest {
             assertEquals(List.of("out", "reset", "close"), f.events);
         }
     }
+    @Test public void mismatchedTransferGeometryRejectedBeforeUsbIo() throws IOException {
+        Fake f = new Fake();
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f, true)) {
+            byte[] capacity = new byte[10]; capacity[0] = 0x25;
+            assertThrows(IllegalArgumentException.class, () -> t.readCommand(capacity, 7));
+            assertThrows(IllegalArgumentException.class, () -> t.readCommand(inquiry(), 5));
+            byte[] read = new byte[10]; read[0] = 0x28;
+            assertThrows(IllegalArgumentException.class, () -> t.readCommand(read, 512));
+            read[8] = 2;
+            assertThrows(IllegalArgumentException.class, () -> t.readCommand(read, 512));
+            byte[] write = read.clone(); write[0] = 0x2a;
+            assertThrows(IllegalArgumentException.class, () -> t.writeCommand(write, new byte[512]));
+            assertTrue(f.events.isEmpty());
+        }
+    }
+
+    @Test public void validBlockTransferWith4096ByteLogicalSectors() throws IOException {
+        Fake f = new Fake();
+        f.replies.add(new byte[8192]); f.status(1, 0, 0);
+        byte[] read = new byte[16]; read[0] = (byte) 0x88;
+        ByteBuffer.wrap(read).putInt(10, 2);
+        try (UsbMassStorageTransport t = new UsbMassStorageTransport(f)) {
+            assertEquals(8192, t.readCommand(read, 8192).length);
+        }
+    }
+
 }

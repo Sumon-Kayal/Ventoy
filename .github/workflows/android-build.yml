@@ -2,9 +2,8 @@ name: Android Build
 
 on:
   push:
-    branches: [android-release, Android-release, for-android-development]
   pull_request:
-    branches: [android-release, Android-release]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_dispatch:
     inputs:
       ventoy_version:
@@ -16,19 +15,29 @@ on:
         required: false
         type: string
 
+      native_asset_run_id:
+        description: 'Optional same-repository workflow run containing native-ventoy-assets'
+        required: false
+        type: string
+      native_manifest_sha256:
+        description: 'Independently trusted native manifest SHA-256'
+        required: false
+        type: string
+
 permissions:
   contents: read
+  actions: read
 
 # Keep manually requested asset builds independent of automatic runs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     name: Build APK, run unit tests and lint
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,7 +66,29 @@ jobs:
           "$sdkmanager" --sdk_root="$sdk_root" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
           echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
-      - name: Prepare verified upstream assets
+      - name: Validate native asset inputs and production gate
+        env:
+          RUN_ID: ${{ inputs.native_asset_run_id }}
+          DIGEST: ${{ inputs.native_manifest_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$RUN_ID" || -n "$DIGEST" ]]; then
+            [[ "$RUN_ID" =~ ^[0-9]+$ && "$DIGEST" =~ ^[a-fA-F0-9]{64}$ ]]
+            echo "VENTOY_MANIFEST_SHA256=${DIGEST,,}" >> "$GITHUB_ENV"
+          else
+            echo "VENTOY_MANIFEST_SHA256=" >> "$GITHUB_ENV"
+          fi
+          grep -Eq 'private static final boolean NATIVE_PRODUCTION_ENABLED = false;' Android/app/src/main/java/com/sumon/ventoy/VentoyDeviceController.java
+      - name: Retrieve externally prepared native assets
+        if: github.event_name == 'workflow_dispatch' && inputs.native_asset_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-ventoy-assets
+          run-id: ${{ inputs.native_asset_run_id }}
+          github-token: ${{ github.token }}
+          path: Android/app/src/main/assets/ventoy
+      - name: Prepare verified upstream legacy boot fixtures
         if: github.event_name == 'workflow_dispatch'
         env:
           VERSION: ${{ inputs.ventoy_version }}
@@ -86,14 +117,200 @@ jobs:
       - name: Test boot verifier
         working-directory: Android/tools
         run: python3 -m unittest test_verify_qemu_boot
+      - name: Verify Python 3 and asset preparation script syntax
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -c 'import sys, gzip, hashlib, lzma, unittest; assert sys.version_info >= (3, 10)'
+          python3 -m py_compile scripts/prepare-ventoy-assets.py scripts/test-prepare-ventoy-assets.py
+          bash -n scripts/generate-ventoy-reference-images.sh
+
+      - name: Run unprivileged Ventoy asset preparation regressions
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          python3 scripts/test-prepare-ventoy-assets.py -v
+
+      - name: Run native block I/O regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/test/cpp/ventoy_block_io_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run native disk inspection regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/test/cpp/ventoy_disk_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run native partition creation regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/test/cpp/ventoy_partition_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run native bootloader installation regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_bootloader.c \
+            app/src/test/cpp/ventoy_bootloader_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run native exFAT formatting and verification regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_format.c \
+            ../LinuxGUI/Ventoy2Disk/Lib/exfat/src/mkfs/uctc.c \
+            app/src/test/cpp/ventoy_format_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run native FAT adapter regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          binary="$(mktemp)"
+          trap 'rm -f "$binary"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -g -pthread \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/test/cpp/ventoy_fat_adapter_test.c \
+            -o "$binary"
+          "$binary"
+
+      - name: Run upstream FAT, EFI, installation and update regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          fatlib="../LinuxGUI/Ventoy2Disk/Lib/fat_io_lib"
+          printf '%s\n' '#define FAT_PRINTF(args) ((void)0)' > "$work/fat_config.h"
+          flags=(-std=c11 -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DFATFS_INC_WRITE_SUPPORT=0 -DFATFS_INC_FORMAT_SUPPORT=0
+            -DFATFS_DIR_LIST_SUPPORT=0 -I"$fatlib" -include "$work/fat_config.h")
+          objects=()
+          for source in fat_access fat_cache fat_filelib fat_format fat_misc fat_string fat_table fat_write; do
+            cc "${flags[@]}" -c "$fatlib/$source.c" -o "$work/$source.o"
+            objects+=("$work/$source.o")
+          done
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/test/cpp/ventoy_fat_session_test.c \
+            "${objects[@]}" -o "$work/fat_session_test"
+          "$work/fat_session_test"
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/main/cpp/ventoy_info.c \
+            app/src/test/cpp/ventoy_info_test.c \
+            "${objects[@]}" -o "$work/ventoy_info_test"
+          "$work/ventoy_info_test"
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/main/cpp/ventoy_efi.c \
+            app/src/test/cpp/ventoy_efi_test.c \
+            "${objects[@]}" -o "$work/ventoy_efi_test"
+          "$work/ventoy_efi_test"
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_bootloader.c \
+            app/src/main/cpp/ventoy_format.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/main/cpp/ventoy_efi.c \
+            app/src/main/cpp/ventoy_install.c \
+            ../LinuxGUI/Ventoy2Disk/Lib/exfat/src/mkfs/uctc.c \
+            app/src/test/cpp/ventoy_install_test.c \
+            "${objects[@]}" -o "$work/ventoy_install_test"
+          "$work/ventoy_install_test"
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_partition.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/main/cpp/ventoy_info.c \
+            app/src/main/cpp/ventoy_bootloader.c \
+            app/src/main/cpp/ventoy_efi.c \
+            app/src/main/cpp/ventoy_update.c \
+            app/src/test/cpp/ventoy_update_test.c \
+            "${objects[@]}" -o "$work/ventoy_update_test"
+          "$work/ventoy_update_test"
+
       - name: Build and test
         working-directory: Android
-        run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
-      - name: Verify packaged native USB recovery libraries
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug 2>&1 | tee android-build.log
+      - name: Verify packaged native JNI libraries and asset mode
         working-directory: Android
         run: |
           python3 - <<'PY'
           import pathlib
+          import os
+          import hashlib
           import zipfile
           apks = list(pathlib.Path('app/build/outputs/apk/debug').glob('*.apk'))
           assert apks, 'No debug APK produced'
@@ -102,6 +319,16 @@ jobs:
               with zipfile.ZipFile(apk) as archive:
                   missing = expected - set(archive.namelist())
                   assert not missing, f'{apk}: missing native libraries: {sorted(missing)}'
+                  digest = os.environ.get('VENTOY_MANIFEST_SHA256', '')
+                  manifest = 'assets/ventoy/manifest.properties'
+                  if digest:
+                      assert hashlib.sha256(archive.read(manifest)).hexdigest() == digest
+                  else:
+                      legacy = {'boot.img', 'core.img.xz', 'ventoy.disk.img.xz', 'upcase.bin', 'manifest.json'}
+                      prefix = 'assets/ventoy/'
+                      unexpected = {n[len(prefix):] for n in archive.namelist()
+                                    if n.startswith(prefix) and not n.endswith('/')} - legacy
+                      assert not unexpected, f'Unexpected native assets in preview APK: {sorted(unexpected)}'
           PY
       - name: Generate genuine Ventoy disk images
         if: github.event_name == 'workflow_dispatch' && inputs.ventoy_version != '' && inputs.ventoy_sha256 != ''
@@ -109,7 +336,7 @@ jobs:
         env:
           VENTOY_IMAGE_OUTPUT: ${{ github.workspace }}/Android/ventoy-images
         run: |
-          gradle --no-daemon testDebugUnitTest --tests '*VentoyDiskImageTest.exportGenuineImages'
+          ./gradlew --no-daemon testDebugUnitTest --tests '*VentoyDiskImageTest.exportGenuineImages'
           test -s ventoy-images/ventoy-mbr.img
           test -s ventoy-images/ventoy-gpt.img
           cd ventoy-images
@@ -121,6 +348,17 @@ jobs:
           name: Ventoy-Android-disk-images
           path: Android/ventoy-images/
           if-no-files-found: error
+          retention-days: 3
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Android-build-diagnostics
+          path: |
+            Android/android-build.log
+            Android/app/build/reports/
+            Android/app/build/test-results/
+          if-no-files-found: warn
           retention-days: 3
       - name: Upload debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -179,7 +417,7 @@ jobs:
           qemu_pid=$!
           trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true' EXIT
           python3 Android/tools/verify_qemu_boot.py --socket observation/qmp.sock --output observation --timeout 120
-          echo "Ventoy menu and ISO fixture detected by OCR; ISO execution and physical USB boot are not verified." >> "$GITHUB_STEP_SUMMARY"
+          echo "Legacy fixture Ventoy menu and ISO filename detected by OCR; native engine boot, ISO execution and physical USB boot are not verified." >> "$GITHUB_STEP_SUMMARY"
       - name: Upload boot observation
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

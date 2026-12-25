@@ -137,4 +137,34 @@ public class PartitionTableTest {
         System.arraycopy(signature, 0, disk.header, 0, signature.length);
         assertEquals(PartitionTable.Kind.GPT_CANDIDATE, disk.inspect().kind);
     }
+    @Test public void malformedProtectiveMbrRejected() {
+        Disk disk = new Disk(1000);
+        System.arraycopy("EFI PART".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                0, disk.header, 0, 8);
+        disk.entry(0, 0xee, 2, 998);
+        assertThrows(IOException.class, disk::inspect);
+        disk.entry(0, 0xee, 1, 30);
+        assertThrows(IOException.class, disk::inspect);
+        disk.entry(0, 0xee, 1, 999);
+        disk.entry(1, 0xee, 1, 999);
+        assertThrows(IOException.class, disk::inspect);
+    }
+
+    @Test public void invalidMbrBootIndicatorRejected() {
+        Disk disk = new Disk(1000);
+        disk.entry(0, 7, 1, 50);
+        disk.mbr[446] = 0x77;
+        assertThrows(IOException.class, disk::inspect);
+    }
+
+    @Test public void overlappingHybridAliasesRejected() {
+        Disk disk = new Disk(1000);
+        System.arraycopy("EFI PART".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                0, disk.header, 0, 8);
+        disk.entry(0, 0xee, 1, 999);
+        disk.entry(1, 7, 100, 20);
+        disk.entry(2, 7, 110, 20);
+        assertThrows(IOException.class, disk::inspect);
+    }
+
 }

@@ -37,6 +37,26 @@
 #include "fat_string.h"
 #include "fat_misc.h"
 
+/* Only Android sessions register a guard; desktop callers retain defaults. */
+#if defined(_MSC_VER)
+static __declspec(thread) int (*traversal_guard)(int);
+#else
+static __thread int (*traversal_guard)(int);
+#endif
+void fatfs_set_traversal_guard(int (*guard)(int))
+{
+    traversal_guard = guard;
+}
+static int traversal_stopped(int corrupt)
+{
+    return traversal_guard && traversal_guard(corrupt);
+}
+static int traversal_corrupt(void)
+{
+    (void)traversal_stopped(1);
+    return 0;
+}
+
 //-----------------------------------------------------------------------------
 // fatfs_init: Load FAT Parameters
 //-----------------------------------------------------------------------------
@@ -217,6 +237,30 @@ int fatfs_sector_write(struct fatfs *fs, uint32 lba, uint8 *target, uint32 count
 // fatfs_sector_reader: From the provided startcluster and sector offset
 // Returns True if success, returns False if not (including if read out of range)
 //-----------------------------------------------------------------------------
+int fatfs_checked_file_cluster(struct fatfs *fs, uint32 start, uint32 index, uint32 *out)
+{
+    unsigned long long entries=(unsigned long long)fs->fat_sectors *
+        (FAT_SECTOR_SIZE/(fs->fat_type==FAT_TYPE_16?2:4));
+    uint32 cluster=start, slow=start, fast=start;
+    if(index>=entries) return traversal_corrupt();
+    for(uint32 i=0;;++i) {
+        if(traversal_stopped(0)) return 0;
+        if(cluster<2 || cluster>=entries || cluster>=0x0ffffff0UL ||
+           (fs->fat_type==FAT_TYPE_16 && cluster>=0xfff0UL)) return traversal_corrupt();
+        if(i==index) { *out=cluster; return 1; }
+        cluster=fatfs_find_next_cluster(fs,cluster);
+        if(fast!=FAT32_LAST_CLUSTER) {
+            slow=fatfs_find_next_cluster(fs,slow);
+            for(unsigned j=0;j<2;++j) {
+                if(fast<2 || fast>=entries || fast>=0x0ffffff0UL ||
+                   (fs->fat_type==FAT_TYPE_16 && fast>=0xfff0UL)) {fast=FAT32_LAST_CLUSTER;break;}
+                fast=fatfs_find_next_cluster(fs,fast);
+            }
+            if(fast!=FAT32_LAST_CLUSTER && slow==fast) return traversal_corrupt();
+        }
+    }
+}
+
 int fatfs_sector_reader(struct fatfs *fs, uint32 start_cluster, uint32 offset, uint8 *target)
 {
     uint32 sector_to_read = 0;
@@ -224,6 +268,8 @@ int fatfs_sector_reader(struct fatfs *fs, uint32 start_cluster, uint32 offset, u
     uint32 cluster_chain = 0;
     uint32 i;
     uint32 lba;
+
+    if (traversal_stopped(0)) return 0;
 
     // FAT16 Root directory
     if (fs->fat_type == FAT_TYPE_16 && start_cluster == 0)
@@ -240,16 +286,39 @@ int fatfs_sector_reader(struct fatfs *fs, uint32 start_cluster, uint32 offset, u
         cluster_chain = start_cluster;
 
         // Find parameters
+        if (!fs->sectors_per_cluster) return traversal_corrupt();
         cluster_to_read = offset / fs->sectors_per_cluster;
         sector_to_read = offset - (cluster_to_read*fs->sectors_per_cluster);
 
-        // Follow chain to find cluster to read
-        for (i=0; i<cluster_to_read; i++)
-            cluster_chain = fatfs_find_next_cluster(fs, cluster_chain);
-
-        // If end of cluster chain then return false
-        if (cluster_chain == FAT32_LAST_CLUSTER)
-            return 0;
+        // Reject invalid clusters and detect cycles even when FAT sectors
+        // are cached and no media callback is invoked.
+        {
+            unsigned long long entries = (unsigned long long)fs->fat_sectors *
+                (FAT_SECTOR_SIZE / (fs->fat_type == FAT_TYPE_16 ? 2 : 4));
+            uint32 checkpoint = cluster_chain;
+            unsigned long long span = 1, distance = 0;
+            if (cluster_to_read >= entries || cluster_chain < 2 ||
+                cluster_chain >= entries || cluster_chain >= 0x0ffffff0UL)
+                return traversal_corrupt();
+            for (i=0; i<cluster_to_read; i++)
+            {
+                if (traversal_stopped(0)) return 0;
+                cluster_chain = fatfs_find_next_cluster(fs, cluster_chain);
+                if (cluster_chain == FAT32_LAST_CLUSTER) return 0;
+                if (cluster_chain < 2 || cluster_chain >= entries ||
+                    cluster_chain >= 0x0ffffff0UL ||
+                    (fs->fat_type == FAT_TYPE_16 && cluster_chain >= 0xfff0UL))
+                    return traversal_corrupt();
+                if (cluster_chain == checkpoint)
+                    return traversal_corrupt();
+                if (++distance == span)
+                {
+                    checkpoint = cluster_chain;
+                    distance = 0;
+                    span *= 2;
+                }
+            }
+        }
 
         // Calculate sector address
         lba = fatfs_lba_of_cluster(fs, cluster_chain)+sector_to_read;
@@ -262,7 +331,12 @@ int fatfs_sector_reader(struct fatfs *fs, uint32 start_cluster, uint32 offset, u
     else if (lba != fs->currentsector.address)
     {
         fs->currentsector.address = lba;
-        return fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1);
+        if (!fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1))
+            {
+                fs->currentsector.address = FAT32_INVALID_CLUSTER;
+                return 0;
+            }
+            return 1;
     }
     else
         return 1;
@@ -296,7 +370,12 @@ int fatfs_read_sector(struct fatfs *fs, uint32 cluster, uint32 sector, uint8 *ta
             fs->currentsector.address = lba;
 
             // Read from disk
-            return fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1);
+            if (!fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1))
+            {
+                fs->currentsector.address = FAT32_INVALID_CLUSTER;
+                return 0;
+            }
+            return 1;
         }
     }
     // FAT16/32 Other
@@ -317,7 +396,12 @@ int fatfs_read_sector(struct fatfs *fs, uint32 cluster, uint32 sector, uint8 *ta
             fs->currentsector.address = fatfs_lba_of_cluster(fs, cluster)+sector;
 
             // Read from disk
-            return fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1);
+            if (!fs->disk_io.read_media(fs->currentsector.address, fs->currentsector.sector, 1))
+            {
+                fs->currentsector.address = FAT32_INVALID_CLUSTER;
+                return 0;
+            }
+            return 1;
         }
     }
 }

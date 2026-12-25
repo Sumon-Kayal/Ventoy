@@ -43,7 +43,7 @@ struct fat_list
 //-----------------------------------------------------------------
 // fat_list_init:
 //-----------------------------------------------------------------
-static FAT_INLINE void fat_list_init(struct fat_list *list)
+static inline FAT_INLINE void fat_list_init(struct fat_list *list)
 {
     FAT_ASSERT(list);
 
@@ -122,7 +122,7 @@ static FAT_INLINE void fat_list_insert_first(struct fat_list *list, struct fat_n
 //-----------------------------------------------------------------
 // fat_list_insert_last:
 //-----------------------------------------------------------------
-static FAT_INLINE void fat_list_insert_last(struct fat_list *list, struct fat_node *node)
+static inline FAT_INLINE void fat_list_insert_last(struct fat_list *list, struct fat_node *node)
 {
     FAT_ASSERT(list);
     FAT_ASSERT(node);
@@ -135,7 +135,7 @@ static FAT_INLINE void fat_list_insert_last(struct fat_list *list, struct fat_no
 //-----------------------------------------------------------------
 // fat_list_is_empty:
 //-----------------------------------------------------------------
-static FAT_INLINE int fat_list_is_empty(struct fat_list *list)
+static inline FAT_INLINE int fat_list_is_empty(struct fat_list *list)
 {
     FAT_ASSERT(list);
 
@@ -144,7 +144,7 @@ static FAT_INLINE int fat_list_is_empty(struct fat_list *list)
 //-----------------------------------------------------------------
 // fat_list_pop_head:
 //-----------------------------------------------------------------
-static FAT_INLINE struct fat_node * fat_list_pop_head(struct fat_list *list)
+static inline FAT_INLINE struct fat_node * fat_list_pop_head(struct fat_list *list)
 {
     struct fat_node * node;
 

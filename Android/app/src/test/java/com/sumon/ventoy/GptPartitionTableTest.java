@@ -13,12 +13,14 @@ public class GptPartitionTableTest {
     private static final class Disk implements ScsiBlockDevice.ReadTransport {
         final byte[] header = new byte[512], entries = new byte[512];
         final byte[] backup = new byte[512], backupEntries = new byte[512];
+        int primaryHeaderReads;
         final ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
         Disk() {
             h.put("EFI PART".getBytes(StandardCharsets.US_ASCII));
             h.putInt(8, 0x10000).putInt(12, 92);
             h.putLong(24, 1).putLong(32, 999);
             h.putLong(40, 34).putLong(48, 966);
+            h.putLong(56, 1234);
             h.putLong(72, 2).putInt(80, 4).putInt(84, 128);
             entry(0, 34, 100, "Data");
             entry(1, 200, 300, "VTOYEFI");
@@ -57,7 +59,10 @@ public class GptPartitionTableTest {
             if ((cdb[0] & 255) != 0x28 || length != 512)
                 throw new AssertionError("Unexpected command");
             int lba = ByteBuffer.wrap(cdb).getInt(2);
-            if (lba == 1) return header.clone();
+            if (lba == 1) {
+                primaryHeaderReads++;
+                return header.clone();
+            }
             if (lba == 2) return entries.clone();
             if (lba == 998) return backupEntries.clone();
             if (lba == 999) return backup.clone();
@@ -173,4 +178,36 @@ public class GptPartitionTableTest {
         Disk disk = new Disk(); disk.backupEntries[56] ^= 1;
         assertThrows(IOException.class, disk::verifyBackup);
     }
+    @Test public void missingDiskGuidRejected() {
+        Disk disk = new Disk();
+        disk.h.putLong(56, 0).putLong(64, 0);
+        disk.seal();
+        assertThrows(IOException.class, disk::read);
+    }
+
+    @Test public void verifyUsesSamePrimarySnapshot() throws IOException {
+        Disk disk = new Disk();
+        disk.verifyBackup();
+        assertEquals(1, disk.primaryHeaderReads);
+    }
+
+    @Test public void backupHeaderLengthMustMatchPrimary() {
+        Disk disk = new Disk();
+        ByteBuffer b = ByteBuffer.wrap(disk.backup).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(12, 96).putInt(16, 0);
+        b.putInt(16, crc(disk.backup, 96));
+        assertThrows(IOException.class, disk::verifyBackup);
+    }
+
+    @Test public void backupWithSameCrcButDifferentBytesRejected() {
+        Disk disk = new Disk();
+        // A deterministic CRC32 collision in a synthetic entry array. A valid
+        // checksum alone does not prove the arrays are identical.
+        disk.backupEntries[56] ^= 1;
+        byte[] collisionSuffix = {8, (byte) 142, (byte) 170, (byte) 158};
+        System.arraycopy(collisionSuffix, 0, disk.backupEntries, 508, collisionSuffix.length);
+        assertEquals(crc(disk.entries, 512), crc(disk.backupEntries, 512));
+        assertThrows(IOException.class, disk::verifyBackup);
+    }
+
 }

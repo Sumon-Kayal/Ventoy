@@ -18,30 +18,39 @@ public final class OperationProgressDialog {
         private final ProgressBar progress;
         private boolean finished, cancelling;
         private final TextView notice;
+        private final boolean preview;
 
         Live(Activity activity) {
             this(activity, null);
         }
 
         Live(Activity activity, Runnable cancelAction) {
+            this(activity, false, false, cancelAction);
+        }
+
+        Live(Activity activity, boolean update, boolean preview, Runnable cancelAction) {
             this.activity = activity;
+            this.preview = preview;
             LinearLayout content = new LinearLayout(activity);
             content.setOrientation(LinearLayout.VERTICAL);
             int pad = Math.round(24 * activity.getResources().getDisplayMetrics().density);
             content.setPadding(pad, pad, pad, pad);
             status = new TextView(activity);
-            status.setText(R.string.operation_waiting);
+            status.setText(preview ? R.string.preflight_preparing : R.string.operation_waiting);
             status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
             content.addView(status);
             progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
             progress.setIndeterminate(true);
             content.addView(progress);
             notice = new TextView(activity);
-            notice.setText(R.string.install_disconnect_warning);
+            notice.setText(preview ? R.string.preflight_read_only : R.string.install_disconnect_warning);
             content.addView(notice);
+            android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+            scroll.addView(content);
             AlertDialog.Builder builder = new AlertDialog.Builder(activity)
-                    .setTitle(R.string.install_progress_title)
-                    .setView(content).setCancelable(false)
+                    .setTitle(preview ? (update ? R.string.update_preflight_title : R.string.install_preflight_title)
+                            : (update ? R.string.update_progress_title : R.string.install_progress_title))
+                    .setView(scroll).setCancelable(false)
                     .setPositiveButton(android.R.string.ok, null);
             if (cancelAction != null) builder.setNegativeButton(android.R.string.cancel, null);
             dialog = builder.create();
@@ -53,7 +62,7 @@ public final class OperationProgressDialog {
                     cancelling = true;
                     dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
                     status.setText(R.string.cancel_requested);
-                    notice.setText(R.string.cancel_data_warning);
+                    notice.setText(preview ? R.string.preflight_cancel_notice : R.string.cancel_data_warning);
                     cancelAction.run();
                 });
             }
@@ -62,6 +71,11 @@ public final class OperationProgressDialog {
         void stage(String message) {
             if (!finished && !cancelling && !activity.isDestroyed() && dialog.isShowing())
                 status.setText(message);
+        }
+
+        void finishPreview(String message) {
+            if (!preview) throw new IllegalStateException("Not a preview");
+            finish(false, message);
         }
 
         void finish(boolean success, String message) {
