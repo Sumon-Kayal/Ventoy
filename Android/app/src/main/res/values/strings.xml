@@ -67,4 +67,16 @@
     <string name="install_assets_unavailable">Installation assets unavailable: %1$s</string>
     <string name="install_safety_state_error">Cannot record installation safety state</string>
     <string name="install_writes_verified">Installation writes verified. Bootability not tested.</string>
+    <!-- Native installation identification (read-only). -->
+    <string name="native_ventoy_version">Installed Ventoy version: %1$s</string>
+    <string name="native_secure_boot_configuration">Secure Boot configuration: %1$s</string>
+    <string name="native_secure_boot_enabled">Enabled</string>
+    <string name="native_secure_boot_disabled">Disabled</string>
+    <string name="native_secure_boot_unknown">Unknown</string>
+    <string name="native_reserved_space">Reserved disk space: %1$s</string>
+    <string name="native_inspection_disclaimer">EFI file markers only; bootability is not verified.</string>
+    <string name="native_inspection_warning">Native inspection incomplete: %1$s</string>
+    <string name="native_inspection_heuristic">Installation identification remains heuristic.</string>
+    <string name="native_inspection_details">%1$s\n%2$s\n%3$s\n%4$s</string>
+    <string name="native_inspection_warning_details">%1$s\n%2$s</string>
 </resources>
