@@ -423,8 +423,12 @@ static jint installation_call(JNIEnv *env,jobject device,jobject listener,
     } else rc=ventoy_android_install(&io,&assets.options,&plan,true,install_progress,&ctx,&result);
 cleanup:
     free(assets.mbr);free(assets.core);free(assets.efi);
+    /* Capture initialization/decoding exceptions as well as I/O failures.
+     * Publish the actual stage and mutation flag before rethrowing. */
+    ctx.base.env=env;
+    rc=capture_failure(&ctx,rc);
     if (ctx.failure && !rc) rc=-EIO;
-    if (execute && !(*env)->ExceptionCheck(env)) {
+    if (execute) {
         jint fields[3]={result.stage,rc,result.destructive_started};
         (*env)->SetIntArrayRegion(env,result_array,0,3,fields);
     }
@@ -590,8 +594,12 @@ static jint update_call(JNIEnv *env,jobject device,jobject listener,jstring vers
     } else rc=ventoy_android_update(&io,&assets.options,&plan,true,update_progress,&ctx,&result);
 cleanup:
     free(assets.mbr);free(assets.core);free(assets.efi);
+    /* Capture initialization/decoding exceptions as well as I/O failures.
+     * Publish the actual stage and mutation flag before rethrowing. */
+    ctx.base.env=env;
+    rc=capture_failure(&ctx,rc);
     if (ctx.failure && !rc) rc=-EIO;
-    if (execute && !(*env)->ExceptionCheck(env)) {
+    if (execute) {
         jint fields[3]={result.stage,rc,result.destructive_started};
         (*env)->SetIntArrayRegion(env,result_array,0,3,fields);
     }
