@@ -22,6 +22,10 @@ import tempfile
 import zlib
 
 SECTOR = 512
+CORE_END = 2048
+CORE_START = {"mbr": 1, "gpt": 34}
+UUID_OFFSET = 384
+UUID_SIZE = 16
 EFI_SIZE = 32 * 1024 * 1024
 VERSION = re.compile(rb'(?m)^\s*set\s+VENTOY_VERSION=["\']?([0-9][A-Za-z0-9._-]{0,62})["\']?\s*$')
 
@@ -63,6 +67,7 @@ def u64(data, offset):
 
 
 def extract(path, scheme):
+    require(scheme in CORE_START, "Unsupported partition scheme")
     with regular(path).open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
         require(size % SECTOR == 0, "Unaligned reference disk")
@@ -98,9 +103,21 @@ def extract(path, scheme):
         require(data_start == 2048 and data_end >= data_start
                 and efi_start == data_end + 1 and efi_end - efi_start + 1 == 65536
                 and efi_end < sectors, "Unexpected Ventoy geometry")
-        core = read_at(stream, start, 2040 - start)
+        core = read_at(stream, start, CORE_END - start)
+        require(start == CORE_START[scheme], "Unexpected core starting sector")
+        if scheme == "gpt":
+            require(mbr[92] == 0x22 and core[17908 - start * SECTOR] == 0x23,
+                    "Missing upstream GPT bootloader patches")
         require(any(core), "Empty core image")
         return mbr, core, start, read_at(stream, efi_start, 65536)
+
+
+def normalized_bootstrap(mbr):
+    require(len(mbr) == SECTOR and mbr[510:] == b"\x55\xaa",
+            "Invalid reference bootstrap")
+    bootstrap = bytearray(mbr[:440])
+    bootstrap[UUID_OFFSET:UUID_OFFSET + UUID_SIZE] = bytes(UUID_SIZE)
+    return bytes(bootstrap)
 
 
 def inspect_efi(image, secure):
@@ -141,7 +158,7 @@ def main():
             "Invalid upstream boot template")
     original_core = bounded(release / "boot/core.img.xz", 4 * 1024 * 1024)
     with lzma.LZMAFile(io.BytesIO(original_core)) as stream:
-        require(0 < len(stream.read(2040 * SECTOR + 1)) <= 2040 * SECTOR,
+        require(0 < len(stream.read((CORE_END - CORE_START["mbr"]) * SECTOR + 1)) <= (CORE_END - CORE_START["mbr"]) * SECTOR,
                 "Invalid upstream core size")
     compressed = bounded(release / "ventoy/ventoy.disk.img.xz", EFI_SIZE + 65536)
     with lzma.LZMAFile(io.BytesIO(compressed)) as stream:
@@ -155,9 +172,13 @@ def main():
             mbr, core, start, efi = extract(getattr(args, f"{scheme}_{mode}"), scheme)
             require(inspect_efi(efi, mode == "secure") == version,
                     "Reference installation version mismatch")
-            variants[mode] = (mbr[:440], core, start)
+            variants[mode] = (normalized_bootstrap(mbr), core, start)
             name = f"efi-{mode}.img.gz"
-            packed = gzip.compress(efi, compresslevel=9, mtime=0)
+            buffer = io.BytesIO()
+            with gzip.GzipFile(filename="", mode="wb", fileobj=buffer,
+                               compresslevel=9, mtime=0) as stream:
+                stream.write(efi)
+            packed = buffer.getvalue()
             require(len(packed) <= EFI_SIZE + 65536, "Compressed EFI exceeds loader limit")
             if name in outputs:
                 require(outputs[name] == packed, "EFI differs between partition schemes")
@@ -166,7 +187,8 @@ def main():
         require(variants["secure"] == variants["plain"],
                 "Boot assets differ between Secure Boot modes")
         bootstrap, core, start = variants["secure"]
-        # Only bootstrap bytes are consumed by the native writer.
+        # Exclude reference UUID, disk signature and partition metadata.
+        # Only the normalized bootstrap is consumed by the native writer.
         outputs[f"boot-{scheme}.img"] = bootstrap + bytes(70) + b"\x55\xaa"
         outputs[f"core-{scheme}.img"] = core
         manifest[f"core-{scheme}.img.lba"] = str(start)
