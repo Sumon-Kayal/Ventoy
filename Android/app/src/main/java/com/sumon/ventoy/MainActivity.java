@@ -111,9 +111,9 @@ public class MainActivity extends Activity {
         Button update = button(layout, getString(R.string.update_unavailable));
         update.setEnabled(false);
         text(layout, getString(R.string.operations_disabled), 14);
-        nativeAssetStatus=text(layout,"Checking trusted native assets…",14);
-        nativeInstallPreview=button(layout,"Native installation preflight (read-only)");
-        nativeUpdatePreview=button(layout,"Native update preflight (read-only)");
+        nativeAssetStatus=text(layout,getString(R.string.native_assets_checking),14);
+        nativeInstallPreview=button(layout,getString(R.string.native_install_preflight));
+        nativeUpdatePreview=button(layout,getString(R.string.native_update_preflight));
         nativeInstallPreview.setEnabled(false);
         nativeUpdatePreview.setEnabled(false);
         nativeInstallPreview.setOnClickListener(v -> {
@@ -176,7 +176,7 @@ public class MainActivity extends Activity {
             nativeHandler.post(() -> {
                 if(destroyed) return;
                 nativeAssetsReady=available;
-                nativeAssetStatus.setText(available?"Trusted assets available; native preflight only":"Trusted assets unavailable; preview-only mode");
+                nativeAssetStatus.setText(available?getString(R.string.native_assets_ready):getString(R.string.native_assets_unavailable));
                 updatePreviewControls();
             });
         },"ventoy-asset-check").start();
@@ -340,8 +340,8 @@ public class MainActivity extends Activity {
 
     private void chooseNativeSecureBoot(UsbDevice device,long bytes,
             VentoyDiskLayout.Scheme scheme,long reserve){
-        new AlertDialog.Builder(this).setTitle("Target Secure Boot configuration")
-                .setItems(new String[]{"Secure Boot enabled","Secure Boot disabled"},(dialog,which)->{
+        new AlertDialog.Builder(this).setTitle(getString(R.string.native_target_secure_boot))
+                .setItems(new String[]{getString(R.string.native_secure_boot_enable_option),getString(R.string.native_secure_boot_disable_option)},(dialog,which)->{
                     if(nativeReady() && device.equals(selected) && bytes==inspectedCapacity)
                         startNativePreview(device,bytes,scheme,reserve,which==0);
                 }).setNegativeButton(android.R.string.cancel,null).show();
@@ -359,7 +359,7 @@ public class MainActivity extends Activity {
                         new java.security.SecureRandom().nextInt() & 0xffffffffL,"Ventoy",
                         java.util.UUID.randomUUID(),java.util.UUID.randomUUID(),java.util.UUID.randomUUID());
             }
-        } catch(RuntimeException e){status.setText("Invalid native configuration: "+e.getMessage());return;}
+        } catch(RuntimeException e){status.setText(getString(R.string.native_invalid_configuration,e.getMessage()));return;}
         nativeOperation=true;inspecting=true;
         updatePreviewControls();refresh.setEnabled(false);inspectButton.setEnabled(false);
         RadioGroup group=(RadioGroup)deviceList.getChildAt(0);
@@ -368,7 +368,9 @@ public class MainActivity extends Activity {
         liveInstallation=new OperationProgressDialog.Live(this,controller::cancelInstallation);
         final NativeVentoyBridge.InstallationConfiguration requested=config;
         VentoyDeviceController.NativeCallback callback=new VentoyDeviceController.NativeCallback(){
-            private boolean reviewed;
+            private boolean reviewed, cancelled;
+            private boolean planShown;
+            private long shownAt;
             public void onPlan(VentoyDeviceController.NativeApproval approval){
                 if(destroyed || topologyChanged || !device.equals(selected)){
                     controller.approveNative(approval,false);return;
@@ -382,29 +384,47 @@ public class MainActivity extends Activity {
                 byte[] uuid=i!=null?i.diskUuid():u.diskUuid();
                 StringBuilder identity=new StringBuilder();
                 for(byte value:uuid) identity.append(String.format(Locale.ROOT,"%02x",value&255));
-                String message=label(device)+"\nCapacity: "+Formatter.formatFileSize(MainActivity.this,bytes)
-                        +"\nDisk UUID: "+identity+"\nPartition style: "+(i!=null?requested.style:u.installed.partitionStyle)
-                        +"\nData start / sectors: "+(i!=null?i.dataStart:u.installed.dataStart)+" / "+(i!=null?i.dataSectors:u.installed.dataSectors)
-                        +"\nEFI start / sectors: "+(i!=null?i.efiStart:u.installed.efiStart)+" / "+(i!=null?i.efiSectors:u.installed.efiSectors)
-                        +"\nReserved tail sectors: "+(i!=null?i.reservedTailSectors:u.installed.reservedTailSectors)
-                        +"\nInstalled version: "+(u!=null?u.installed.version:"Not applicable")
-                        +"\nTarget version: "+approval.targetVersion+"\nTarget Secure Boot: "+(secure?"Enabled":"Disabled")
-                        +"\n\n"+(i!=null?"Installation would erase existing partitions and data.":"Update would modify bootloader and EFI sectors.")
-                        +"\nProduction writes are disabled. This plan is read-only and expires automatically.";
+                String message=getString(R.string.native_plan_details,
+                        getString(R.string.native_plan_device,label(device)),
+                        getString(R.string.capacity_value,Formatter.formatFileSize(MainActivity.this,bytes)),
+                        getString(R.string.native_plan_uuid,identity.toString()),
+                        getString(R.string.partition_value,getString(
+                                (i!=null?requested.style:u.installed.partitionStyle)==NativeVentoyBridge.PartitionStyle.MBR
+                                        ?R.string.partition_mbr:R.string.partition_gpt)),
+                        getString(R.string.native_plan_data,i!=null?i.dataStart:u.installed.dataStart,
+                                i!=null?i.dataSectors:u.installed.dataSectors),
+                        getString(R.string.native_plan_efi,i!=null?i.efiStart:u.installed.efiStart,
+                                i!=null?i.efiSectors:u.installed.efiSectors),
+                        getString(R.string.native_plan_reserved,i!=null?i.reservedTailSectors:u.installed.reservedTailSectors),
+                        getString(R.string.native_ventoy_version,u!=null?u.installed.version:
+                                getString(R.string.native_plan_installed_not_applicable)),
+                        getString(R.string.native_plan_target_version,approval.targetVersion),
+                        getString(R.string.native_plan_target_secure_boot,getString(secure?
+                                R.string.native_secure_boot_enabled:R.string.native_secure_boot_disabled)),
+                        getString(i!=null?R.string.native_plan_install_warning:R.string.native_plan_update_warning),
+                        getString(R.string.native_plan_read_only));
                 nativeConfirmation=new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("Native operation plan").setMessage(message)
-                        .setPositiveButton("Review complete",(d,w)->{
+                        .setTitle(getString(R.string.native_plan_title)).setMessage(message)
+                        .setPositiveButton(getString(R.string.native_plan_review_complete),(d,w)->{
                             reviewed=true;controller.approveNative(approval,false);
-                        }).setNegativeButton(android.R.string.cancel,(d,w)->controller.approveNative(approval,false))
-                        .setOnCancelListener(d->controller.approveNative(approval,false)).create();
+                        }).setNegativeButton(android.R.string.cancel,(d,w)->{cancelled=true;controller.approveNative(approval,false);})
+                        .setOnCancelListener(d->{cancelled=true;controller.approveNative(approval,false);}).create();
                 nativeConfirmation.show();
+                planShown=true;
+                shownAt=android.os.SystemClock.elapsedRealtime();
             }
             public void onProgress(String stage){
                 if(!destroyed && liveInstallation!=null) liveInstallation.stage(stage);
             }
-            public void onSuccess(){finish(false,"Unexpected native execution result; inspect device.");}
+            public void onSuccess(){finish(false,getString(R.string.native_operation_unexpected_success));}
             public void onFailure(String message,boolean changed){
-                finish(changed,reviewed && !changed?"Native plan reviewed; no writes authorized.":message);
+                if(!changed && topologyChanged) message=getString(R.string.native_plan_disconnected);
+                else if(!changed && reviewed) message=getString(R.string.native_plan_reviewed);
+                else if(!changed && cancelled) message=getString(R.string.native_plan_cancelled);
+                else if(!changed && planShown && android.os.SystemClock.elapsedRealtime()-shownAt>=60000)
+                    message=getString(R.string.native_plan_expired);
+                else message=getString(R.string.native_operation_failed,message);
+                finish(changed,message);
             }
             private void finish(boolean changed,String message){
                 if(destroyed) return;
@@ -412,7 +432,7 @@ public class MainActivity extends Activity {
                 if(liveInstallation!=null){liveInstallation.dismiss();liveInstallation=null;}
                 nativeOperation=false;
                 clearDetails();finishInspection();
-                status.setText(changed?message+" — Disk contents may have changed. Inspect before reuse.":message);
+                status.setText(changed?getString(R.string.native_operation_partial_failure,message):message);
             }
         };
         if(config!=null) controller.prepareNativeInstall(device,config,callback);
