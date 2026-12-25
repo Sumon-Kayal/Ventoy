@@ -95,7 +95,7 @@ static int validate_target(const ventoy_android_block_io *io,
     rc=ventoy_android_inspect_installation(&overlay,&target);
     if (rc) return rc;
     if (strcmp(target.version,options->target_version)) return -EINVAL;
-    int expected=
+    ventoy_android_secure_boot_status expected=
         options->efi.secure_boot==VENTOY_ANDROID_EFI_SECURE_BOOT_ENABLED ?
         VENTOY_ANDROID_SECURE_BOOT_ENABLED : VENTOY_ANDROID_SECURE_BOOT_DISABLED;
     if (target.secure_boot!=expected) return -EINVAL;
@@ -241,4 +241,63 @@ done:
     state.status=rc;
     if (result) *result=state;
     return rc;
+}
+
+int ventoy_android_verify_update(const ventoy_android_block_io *io,
+    const ventoy_android_update_options *options,
+    const ventoy_android_update_plan *plan) {
+    if (!io || !options || !plan) return -EINVAL;
+    if (!io->read) return -ENOSYS;
+    int rc=check_cancelled(io);
+    if (rc) return rc;
+    if (!valid_version(options->target_version) ||
+        !valid_version(plan->target_version) ||
+        strcmp(options->target_version,plan->target_version) ||
+        options->efi.secure_boot!=plan->target_secure_boot ||
+        memcmp(options->efi.expected_sha256,plan->target_efi_sha256,
+               sizeof plan->target_efi_sha256) ||
+        !same_layout(&plan->installed.layout,&plan->partitions.layout))
+        return -EINVAL;
+    rc=ventoy_android_validate_partition_plan(io,&plan->partitions);
+    if (rc) return rc;
+    ventoy_android_installation_info actual;
+    rc=ventoy_android_inspect_installation(io,&actual);
+    if (rc) return rc;
+    if (!same_layout(&actual.layout,&plan->partitions.layout)) return -EIO;
+    bool esp=false;
+    rc=read_partition_type(io,&actual.layout,&esp);
+    if (rc) return rc;
+    if (esp!=plan->partitions.efi_system_type) return -EIO;
+    rc=validate_target(io,options,&plan->partitions);
+    if (rc) return rc;
+    ventoy_android_secure_boot_status expected=
+        options->efi.secure_boot==VENTOY_ANDROID_EFI_SECURE_BOOT_ENABLED ?
+        VENTOY_ANDROID_SECURE_BOOT_ENABLED : VENTOY_ANDROID_SECURE_BOOT_DISABLED;
+    if (strcmp(actual.version,plan->target_version) ||
+        actual.secure_boot!=expected) return -EIO;
+    rc=check_cancelled(io);
+    if (rc) return rc;
+    rc=ventoy_android_verify_efi(io,&plan->partitions,&options->efi);
+    if (rc) return rc;
+
+    /* validate_target has already checked the core extent and asset sizes.
+     * Compare only the bootstrap bytes changed by the bootloader writer. */
+    uint8_t buffer[32u*512u];
+    rc=ventoy_android_read(io,0,1,buffer);
+    if (rc) return rc;
+    if (memcmp(buffer,options->boot.mbr_template,440) ||
+        buffer[510]!=0x55 || buffer[511]!=0xaa) return -EIO;
+    uint64_t sectors=options->boot.core_image_size/512u;
+    for (uint64_t offset=0;offset<sectors;) {
+        rc=check_cancelled(io);
+        if (rc) return rc;
+        uint64_t remaining=sectors-offset;
+        uint32_t count=remaining>32u?32u:(uint32_t)remaining;
+        rc=ventoy_android_read(io,options->boot.core_start_sector+offset,count,buffer);
+        if (rc) return rc;
+        if (memcmp(buffer,options->boot.core_image+(size_t)offset*512u,
+                   (size_t)count*512u)) return -EIO;
+        offset+=count;
+    }
+    return check_cancelled(io);
 }
