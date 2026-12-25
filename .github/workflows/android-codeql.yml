@@ -1,0 +1,85 @@
+name: Android CodeQL
+
+on:
+  push:
+    branches: [android-release, Android-release, for-android-development]
+  pull_request:
+    branches: [android-release, Android-release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze Android Java and Kotlin
+    permissions:
+      contents: read
+      security-events: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: java-kotlin
+          build-mode: none
+          queries: security-extended
+          config: |
+            paths:
+              - Android/app/src
+      - name: Analyze Android source
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: /language:java-kotlin/android
+
+  analyze-native:
+    name: Analyze Android native USB recovery
+    permissions:
+      contents: read
+      security-events: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize native CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: c-cpp
+          build-mode: manual
+          queries: security-extended
+      - name: Install Android native toolchain
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(find "$sdk_root/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          fi
+          test -x "$sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
+          set -o pipefail
+          "$sdkmanager" --sdk_root="$sdk_root" "ndk;28.2.13676358" "cmake;3.22.1"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+      - name: Build Android native recovery for analysis
+        shell: bash
+        run: |
+          cmake="$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          "$cmake" -S Android/app/src/main/cpp -B "$RUNNER_TEMP/ventoy-usb-codeql" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28
+          "$cmake" --build "$RUNNER_TEMP/ventoy-usb-codeql"
+      - name: Analyze native Android source
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: /language:c-cpp/android

@@ -1,0 +1,122 @@
+name: Android Foundation Regression
+
+on:
+  push:
+    branches: [android-release, Android-release, for-android-development]
+  pull_request:
+    branches: [android-release, Android-release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  foundation:
+    name: Verify Android foundation and unit regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify project foundation
+        working-directory: Android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
+          import zipfile
+
+          required = [
+              'settings.gradle', 'build.gradle', 'gradle.properties',
+              'app/build.gradle', 'gradlew', 'gradlew.bat', '.gitignore',
+              'gradle/wrapper/gradle-wrapper.jar',
+              'gradle/wrapper/gradle-wrapper.properties',
+              'app/src/main/AndroidManifest.xml',
+              'app/src/main/cpp/CMakeLists.txt',
+              'app/src/main/cpp/usb_recovery.c',
+              'app/src/main/java/com/sumon/ventoy/NativeUsbRecovery.java',
+          ]
+          for name in required:
+              if not Path(name).is_file():
+                  raise SystemExit(f'Missing required file: {name}')
+
+          properties = Path('gradle/wrapper/gradle-wrapper.properties').read_text()
+          if not re.search(r'^distributionSha256Sum=[0-9a-f]{64}$', properties, re.M):
+              raise SystemExit('Missing or invalid Gradle distribution checksum')
+          with zipfile.ZipFile('gradle/wrapper/gradle-wrapper.jar') as jar:
+              if jar.testzip() is not None:
+                  raise SystemExit('Corrupt Gradle wrapper JAR')
+              if 'org/gradle/wrapper/GradleWrapperMain.class' not in jar.namelist():
+                  raise SystemExit('Missing Gradle wrapper entry point')
+
+          config = Path('app/build.gradle').read_text()
+          for key, value in [('minSdk', 28), ('targetSdk', 36), ('compileSdk', 36)]:
+              if not re.search(rf'\b{key}\s*=?\s*{value}\b', config):
+                  raise SystemExit(f'Unexpected {key}; expected {value}')
+
+          ns = '{http://schemas.android.com/apk/res/android}'
+          manifest = ET.parse('app/src/main/AndroidManifest.xml').getroot()
+          if not any(e.get(ns + 'name') == 'android.hardware.usb.host'
+                     and e.get(ns + 'required') == 'true'
+                     for e in manifest.findall('uses-feature')):
+              raise SystemExit('Required USB host feature missing')
+          for xml in Path('app/src/main/res').rglob('*.xml'):
+              ET.parse(xml)
+          print('Foundation structure and XML checks passed')
+          PY
+          test -x gradlew
+          bash -n gradlew
+      - name: Verify Gradle wrapper execution
+        working-directory: Android
+        run: ./gradlew --no-daemon --version
+
+      - name: Install Android SDK and native toolchain
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(find "$sdk_root/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          fi
+          test -x "$sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
+          set -o pipefail
+          "$sdkmanager" --sdk_root="$sdk_root" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+
+      - name: Run Android unit regression tests
+        working-directory: Android
+        shell: bash
+        run: |
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon testDebugUnitTest >"$log" 2>&1; then
+              cat "$log"
+              exit 0
+            else
+              status=$?
+            fi
+            cat "$log"
+            # Retry only Maven Central download rate limits, not test failures.
+            if [[ "$attempt" -eq 3 ]] ||
+               ! grep -E "Could not (GET|HEAD).*https://repo\.maven\.apache\.org/maven2/.*Received status code 429" "$log" >/dev/null ||
+               grep -E 'tests? completed, [1-9][0-9]* failed|[[:space:]]> .* FAILED$' "$log" | grep -v 'Task :app:testDebugUnitTest FAILED$' >/dev/null; then
+              exit "$status"
+            fi
+            delay=$((30 * attempt))
+            echo "Maven Central rate limit; retrying in ${delay}s (attempt $((attempt + 1))/3)"
+            sleep "$delay"
+          done

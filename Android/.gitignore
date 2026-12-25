@@ -1,0 +1,35 @@
+# Gradle and Android build output
+.gradle/
+.kotlin/
+**/build/
+**/.cxx/
+**/.externalNativeBuild/
+*.apk
+*.aab
+*.ap_
+
+# Local SDK and IDE configuration
+local.properties
+.idea/
+*.iml
+.vscode/
+captures/
+
+# Signing credentials and local secrets
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+.env
+.env.*
+!.env.example
+
+# OS metadata and temporary files
+.DS_Store
+Thumbs.db
+*.log
+*.swp
+*~
+
+# Keep the official Gradle wrapper binary tracked
+!gradle/wrapper/gradle-wrapper.jar
