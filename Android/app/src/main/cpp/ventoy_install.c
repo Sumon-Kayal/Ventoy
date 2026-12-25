@@ -50,7 +50,9 @@ static int plan_installation(const ventoy_android_block_io *io,
     if (!io || !options || !plan) return -EINVAL;
     int rc = check_cancelled(io);
     if (rc) return rc;
-    rc = ventoy_android_plan_partitions(io, &options->partition, &plan->partitions);
+    ventoy_android_partition_options partition = options->partition;
+    if (partition.style == VENTOY_ANDROID_MBR) partition.efi_system_type = true;
+    rc = ventoy_android_plan_partitions(io, &partition, &plan->partitions);
     if (rc) return rc;
     rc = validate_guids(options);
     if (rc) return rc;
