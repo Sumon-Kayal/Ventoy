@@ -52,4 +52,21 @@ public class OperationProgressDialogTest {
             controller.pause().stop().destroy();
         }
     }
+    @Test public void updatePreflightHasReadOnlyCancellationAndResult() {
+        var controller = Robolectric.buildActivity(Activity.class).setup();
+        try {
+            int[] requests = {0};
+            var live = new OperationProgressDialog.Live(controller.get(), true, true, () -> requests[0]++);
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(controller.get().getString(R.string.update_preflight_title),
+                    org.robolectric.Shadows.shadowOf(dialog).getTitle());
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            assertEquals(1, requests[0]);
+            live.finishPreview("Review complete; no writes");
+            assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled());
+            assertTrue(dialog.isShowing());
+            live.dismiss();
+        } finally { controller.pause().stop().destroy(); }
+    }
+
 }

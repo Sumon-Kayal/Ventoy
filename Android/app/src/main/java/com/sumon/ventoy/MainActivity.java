@@ -7,6 +7,10 @@ import android.content.Context;
 import android.hardware.usb.UsbDevice;
 import android.view.View;
 import android.widget.*;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.view.WindowInsets;
 import android.text.format.Formatter;
 import java.util.List;
 import java.util.Locale;
@@ -18,15 +22,17 @@ public class MainActivity extends Activity {
     private boolean topologyChanged;
     private LinearLayout deviceList;
     private TextView status, selection, capacity, partition, ventoy, nativeDetails;
-    private Button refresh, inspectButton, installOptions, confirmationPreview;
+    private Button refresh, inspectButton, settingsButton;
     private ProgressBar progress;
     private UsbDevice selected;
     private boolean inspecting, destroyed;
     private OperationProgressDialog.Live liveInstallation;
-    private AlertDialog nativeConfirmation;
+    private AlertDialog nativeConfirmation, optionsDialog;
     private Button nativeInstallPreview, nativeUpdatePreview;
-    private TextView nativeAssetStatus;
+    private TextView nativeAssetStatus, installHint, updateHint;
     private boolean nativeAssetsReady, nativeOperation;
+    private boolean assetCheckComplete;
+    private long selectionGeneration;
     private long nativeGeneration;
     private boolean activityStarted;
     private NativeVentoyBridge.InstallationInfo inspectedNative;
@@ -40,8 +46,15 @@ public class MainActivity extends Activity {
         TextView view = new TextView(this);
         view.setText(value);
         view.setTextSize(size);
-        view.setPadding(0, dp(6), 0, dp(6));
+        view.setPadding(0, dp(4), 0, dp(4));
         parent.addView(view);
+        return view;
+    }
+
+    private TextView heading(LinearLayout parent, int label, int size) {
+        TextView view = text(parent, getString(label), size);
+        view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        view.setAccessibilityHeading(true);
         return view;
     }
 
@@ -49,8 +62,36 @@ public class MainActivity extends Activity {
         Button view = new Button(this);
         view.setText(label);
         view.setAllCaps(false);
+        view.setMinHeight(dp(48));
         parent.addView(view);
         return view;
+    }
+
+    private Button primaryButton(LinearLayout parent, int label) {
+        Button view = button(parent, getString(label));
+        view.setBackgroundTintList(getColorStateList(R.color.primary_button_background));
+        view.setTextColor(getColorStateList(R.color.primary_button_text));
+        return view;
+    }
+
+    private LinearLayout card(LinearLayout parent) {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        section.setPadding(dp(16), dp(12), dp(16), dp(12));
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(getColor(R.color.screen_surface));
+        background.setCornerRadius(dp(16));
+        background.setStroke(dp(1), getColor(R.color.screen_outline));
+        section.setBackground(background);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(12);
+        parent.addView(section, params);
+        return section;
+    }
+
+    private void secondary(TextView view) {
+        view.setTextColor(getColor(R.color.screen_secondary_text));
     }
 
     @Override protected void attachBaseContext(Context base) {
@@ -67,8 +108,11 @@ public class MainActivity extends Activity {
                     .setPositiveButton(android.R.string.ok, null).show();
         }
         monitor = new UsbConnectionMonitor(this, () -> {
-            topologyChanged = true;
-            if (nativeOperation) controller.cancelInstallation();
+            invalidateSelection();
+            if (nativeOperation) {
+                controller.cancelInstallation();
+                if (nativeConfirmation != null) nativeConfirmation.dismiss();
+            }
             if (!inspecting) refreshDevices();
         });
         ScrollView scroll = new ScrollView(this);
@@ -79,103 +123,88 @@ public class MainActivity extends Activity {
         layout.setPadding(pad, pad, pad, pad);
         scroll.addView(layout);
         scroll.setOnApplyWindowInsetsListener((v, insets) -> {
-            layout.setPadding(pad + insets.getSystemWindowInsetLeft(),
-                    pad + insets.getSystemWindowInsetTop(),
-                    pad + insets.getSystemWindowInsetRight(),
-                    pad + insets.getSystemWindowInsetBottom());
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets safe = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                layout.setPadding(pad + safe.left, pad + safe.top,
+                        pad + safe.right, pad + safe.bottom);
+            } else {
+                layout.setPadding(pad + insets.getSystemWindowInsetLeft(),
+                        pad + insets.getSystemWindowInsetTop(),
+                        pad + insets.getSystemWindowInsetRight(),
+                        pad + insets.getSystemWindowInsetBottom());
+            }
             return insets.consumeSystemWindowInsets();
         });
-        text(layout, getString(R.string.screen_title), 26).setAccessibilityHeading(true);
-        text(layout, getString(R.string.preview_label), 14);
-        text(layout, getString(R.string.usb_storage), 20).setAccessibilityHeading(true);
-        refresh = button(layout, getString(R.string.refresh_devices));
-        refresh.setOnClickListener(v -> refreshDevices());
+        heading(layout, R.string.screen_title, 28);
+        secondary(text(layout, getString(R.string.preview_label), 14));
+        status = text(layout, getString(R.string.connect_usb), 16);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+
+        LinearLayout storage = card(layout);
+        heading(storage, R.string.usb_storage, 20);
+        refresh = button(storage, getString(R.string.refresh_devices));
+        refresh.setOnClickListener(v -> {
+            selectionGeneration++;
+            clearDetails();
+            if (selected != null) status.setText(R.string.ready_to_inspect);
+            refreshDevices();
+        });
         deviceList = new LinearLayout(this);
         deviceList.setOrientation(LinearLayout.VERTICAL);
-        layout.addView(deviceList);
-        selection = text(layout, getString(R.string.selected_none), 16);
-        inspectButton = button(layout, getString(R.string.inspect_device));
+        storage.addView(deviceList);
+        selection = text(storage, getString(R.string.selected_none), 14);
+        secondary(selection);
+        inspectButton = primaryButton(storage, R.string.inspect_device);
         inspectButton.setEnabled(false);
         inspectButton.setOnClickListener(v -> { if (selected != null) inspect(selected); });
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true);
         progress.setVisibility(View.GONE);
-        layout.addView(progress);
-        text(layout, getString(R.string.device_information), 20).setAccessibilityHeading(true);
-        capacity = text(layout, getString(R.string.capacity_unknown), 16);
-        partition = text(layout, getString(R.string.partition_unknown), 16);
-        ventoy = text(layout, getString(R.string.ventoy_unknown), 16);
-        nativeDetails = text(layout, "", 16);
+        storage.addView(progress);
+
+        LinearLayout information = card(layout);
+        heading(information, R.string.device_information, 20);
+        capacity = text(information, getString(R.string.capacity_unknown), 16);
+        partition = text(information, getString(R.string.partition_unknown), 16);
+        ventoy = text(information, getString(R.string.ventoy_unknown), 16);
+        nativeDetails = text(information, "", 16);
         nativeDetails.setVisibility(View.GONE);
-        text(layout, getString(R.string.operations), 20).setAccessibilityHeading(true);
-        Button install = button(layout, getString(R.string.install_unavailable));
-        install.setEnabled(false);
-        Button update = button(layout, getString(R.string.update_unavailable));
-        update.setEnabled(false);
-        text(layout, getString(R.string.operations_disabled), 14);
-        nativeAssetStatus=text(layout,getString(R.string.native_assets_checking),14);
-        nativeInstallPreview=button(layout,getString(R.string.native_install_preflight));
-        nativeUpdatePreview=button(layout,getString(R.string.native_update_preflight));
+
+        LinearLayout actions = card(layout);
+        heading(actions, R.string.operations, 20);
+        secondary(text(actions, getString(R.string.operations_disabled), 14));
+        nativeAssetStatus = text(actions, getString(R.string.native_assets_checking), 14);
+        nativeAssetStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        nativeInstallPreview = primaryButton(actions, R.string.preview_install);
+        installHint = text(actions, "", 14);
+        secondary(installHint);
+        nativeUpdatePreview = button(actions, getString(R.string.preview_update));
+        updateHint = text(actions, "", 14);
+        secondary(updateHint);
         nativeInstallPreview.setEnabled(false);
         nativeUpdatePreview.setEnabled(false);
-        nativeInstallPreview.setOnClickListener(v -> {
-            if(!nativeReady()) return;
-            UsbDevice target=selected;
-            long bytes=inspectedCapacity;
-            InstallOptionsDialog.show(this,bytes,(scheme,reserve)->{
-                if(!nativeReady() || !target.equals(selected) || bytes!=inspectedCapacity) return;
-                chooseNativeSecureBoot(target,bytes,scheme,reserve);
-            });
-        });
+        nativeInstallPreview.setOnClickListener(v -> showInstallPreview());
         nativeUpdatePreview.setOnClickListener(v -> {
-            if(nativeReady() && inspectedNative!=null)
-                chooseNativeSecureBoot(selected,inspectedCapacity,null,0);
+            if (nativeReady() && inspectedNative != null)
+                chooseNativeSecureBoot(selected, inspectedCapacity, null, 0);
         });
-        installOptions = button(layout, getString(R.string.install_options_title));
-        installOptions.setEnabled(false);
-        installOptions.setOnClickListener(v -> {
-            if (inspecting || selected == null || inspectedCapacity <= 0 || topologyChanged) {
-                status.setText(getString(R.string.ready_to_inspect));
-                return;
-            }
-            final UsbDevice target = selected;
-            final long bytes = inspectedCapacity;
-            InstallOptionsDialog.show(this, bytes, (scheme, reserve) -> {
-                if (destroyed || inspecting || topologyChanged || !target.equals(selected)
-                        || bytes != inspectedCapacity) return;
-                InstallConfirmationDialog.show(this, target, bytes, scheme, reserve,
-                        (device, confirmedBytes, confirmedScheme, confirmedReserve) -> {
-                            if (destroyed || inspecting || topologyChanged || !device.equals(selected)
-                                    || confirmedBytes != inspectedCapacity) return;
-                            new AlertDialog.Builder(this)
-                                    .setTitle(R.string.install_options_title)
-                                    .setMessage(R.string.configuration_reviewed)
-                                    .setPositiveButton(android.R.string.ok, null).show();
-                        });
-            });
-        });
-        confirmationPreview = button(layout, getString(R.string.confirm_install_title));
-        confirmationPreview.setEnabled(false);
-        confirmationPreview.setOnClickListener(v -> {
-            if (!inspecting && !topologyChanged && selected != null && inspectedCapacity > 0)
-                InstallConfirmationDialog.show(this, selected, inspectedCapacity);
-            else status.setText(getString(R.string.ready_to_inspect));
-        });
-        button(layout, getString(R.string.install_progress_title)).setOnClickListener(v -> OperationProgressDialog.show(this, false));
-        button(layout, getString(R.string.update_progress_title)).setOnClickListener(v -> OperationProgressDialog.show(this, true));
-        button(layout, getString(R.string.settings)).setOnClickListener(v -> {
+
+        LinearLayout preferences = card(layout);
+        settingsButton = button(preferences, getString(R.string.settings));
+        settingsButton.setOnClickListener(v -> {
             if (!inspecting) SettingsDialog.show(this);
         });
-        status = text(layout, getString(R.string.connect_usb), 16);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        button(layout, getString(R.string.about)).setOnClickListener(v -> new AlertDialog.Builder(this)
+        button(preferences, getString(R.string.about)).setOnClickListener(v -> new AlertDialog.Builder(this)
                 .setTitle(getString(R.string.screen_title))
-                .setMessage(getString(R.string.about_message, "0.1.0-dev"))
+                .setMessage(getString(R.string.about_message, BuildConfig.VERSION_NAME))
                 .setPositiveButton(android.R.string.ok, null).show());
+        updatePreviewControls();
         setContentView(scroll);
         checkNativeAssets(available -> {
             nativeHandler.post(() -> {
                 if(destroyed) return;
+                assetCheckComplete = true;
                 nativeAssetsReady=available;
                 nativeAssetStatus.setText(available?getString(R.string.native_assets_ready):getString(R.string.native_assets_unavailable));
                 updatePreviewControls();
@@ -194,7 +223,8 @@ public class MainActivity extends Activity {
         monitor.close();
         if(nativeOperation) controller.cancelInstallation();
         if(nativeConfirmation!=null) nativeConfirmation.dismiss();
-        topologyChanged = true;
+        if(liveInstallation!=null) liveInstallation.dismiss();
+        invalidateSelection();
         updatePreviewControls();
         super.onStop();
     }
@@ -215,18 +245,75 @@ public class MainActivity extends Activity {
         nativeDetails.setVisibility(View.GONE);
     }
 
-    private void updatePreviewControls() {
-        boolean ready = !destroyed && !inspecting && !topologyChanged
+    private void invalidateSelection() {
+        topologyChanged = true;
+        selectionGeneration++;
+        if (optionsDialog != null) {
+            optionsDialog.dismiss();
+            optionsDialog = null;
+        }
+    }
+
+    private boolean inspectionReady() {
+        return activityStarted && !destroyed && !inspecting && !topologyChanged
                 && selected != null && inspectedCapacity > 0;
-        installOptions.setEnabled(ready);
-        confirmationPreview.setEnabled(ready);
-        nativeInstallPreview.setEnabled(ready && nativeAssetsReady);
-        nativeUpdatePreview.setEnabled(ready && nativeAssetsReady && inspectedNative!=null);
+    }
+
+    private boolean currentSelection(UsbDevice device, long bytes, long generation) {
+        return inspectionReady() && generation == selectionGeneration
+                && device.equals(selected) && bytes == inspectedCapacity;
+    }
+
+    private void updatePreviewControls() {
+        boolean ready = inspectionReady();
+        nativeInstallPreview.setEnabled(ready);
+        nativeUpdatePreview.setEnabled(ready && nativeAssetsReady && inspectedNative != null);
+        settingsButton.setEnabled(!inspecting);
+        installHint.setText(!ready ? R.string.preview_inspect_first :
+                nativeAssetsReady ? R.string.preview_install_ready : R.string.preview_layout_only);
+        updateHint.setText(!ready ? R.string.preview_inspect_first :
+                inspectedNative == null ? R.string.preview_update_requires_installation :
+                !assetCheckComplete ? R.string.native_assets_checking :
+                !nativeAssetsReady ? R.string.preview_update_requires_assets : R.string.preview_update_ready);
+    }
+
+    private void showInstallPreview() {
+        if (!inspectionReady()) return;
+        UsbDevice device = selected;
+        long bytes = inspectedCapacity;
+        long generation = selectionGeneration;
+        optionsDialog = InstallOptionsDialog.showPreview(this, bytes, (scheme, reserve, secure) -> {
+            if (!currentSelection(device, bytes, generation)) return;
+            if (nativeAssetsReady) {
+                startNativePreview(device, bytes, scheme, reserve, secure);
+            } else {
+                // This geometry-only review is never sent to the installation engine.
+                showLayoutReview(device, bytes, scheme, reserve, secure);
+            }
+        });
+    }
+
+    private void showLayoutReview(UsbDevice device, long bytes, VentoyDiskLayout.Scheme scheme,
+                                  long reserve, boolean secure) {
+        VentoyDiskLayout plan = VentoyDiskLayout.plan(scheme, bytes / 512, 512, reserve);
+        String details = getString(R.string.layout_review_details, label(device),
+                Formatter.formatFileSize(this, bytes), scheme.name(), reserve,
+                Formatter.formatFileSize(this, plan.dataSectors * 512L),
+                Formatter.formatFileSize(this, plan.efiSectors * 512L),
+                getString(secure ? R.string.native_secure_boot_enabled :
+                        R.string.native_secure_boot_disabled));
+        optionsDialog = new AlertDialog.Builder(this).setTitle(R.string.confirm_install_title)
+                .setMessage(details + "\n\n" + getString(R.string.native_plan_install_warning)
+                        + "\n\n" + getString(R.string.layout_review_only))
+                .setPositiveButton(android.R.string.ok, null).show();
     }
 
     private String label(UsbDevice device) {
-        return String.format(Locale.ROOT, "%s (%04x:%04x)",
-                device.getDeviceName(), device.getVendorId(), device.getProductId());
+        String identity = String.format(Locale.ROOT, "%04x:%04x", device.getVendorId(), device.getProductId());
+        String product = device.getProductName();
+        return product == null || product.trim().isEmpty()
+                ? getString(R.string.usb_device_identity, device.getDeviceName(), identity)
+                : getString(R.string.usb_named_device_identity, product, identity, device.getDeviceName());
     }
 
     private void refreshDevices() {
@@ -243,13 +330,18 @@ public class MainActivity extends Activity {
             RadioButton radio = new RadioButton(this);
             radio.setId(View.generateViewId());
             radio.setText(label(device));
+            radio.setMinHeight(dp(48));
             group.addView(radio);
             radio.setOnClickListener(v -> {
-                if (!device.equals(selected)) clearDetails();
+                if (!device.equals(selected)) {
+                    selectionGeneration++;
+                    clearDetails();
+                }
                 selected = device;
                 selection.setText(getString(R.string.selected_device, label(device)));
                 inspectButton.setEnabled(true);
-                status.setText(getString(R.string.ready_to_inspect));
+                if (inspectedCapacity <= 0) status.setText(getString(R.string.ready_to_inspect));
+                updatePreviewControls();
             });
             if (device.equals(previous)) {
                 selected = device;
@@ -268,6 +360,7 @@ public class MainActivity extends Activity {
 
     private void inspect(UsbDevice device) {
         if (inspecting || destroyed) return;
+        selectionGeneration++;
         inspecting = true;
         updatePreviewControls();
         refresh.setEnabled(false);
@@ -293,8 +386,14 @@ public class MainActivity extends Activity {
                 inspectedCapacity = result.capacityBytes;
                 inspectedNative=metadata;
                 capacity.setText(getString(R.string.capacity_value, Formatter.formatFileSize(MainActivity.this, result.capacityBytes)));
-                partition.setText(getString(R.string.partition_value, result.partitionStyle));
-                ventoy.setText(getString(R.string.ventoy_value, result.status));
+                partition.setText(getString(R.string.partition_value, getString(
+                        result.partitionStyle == PartitionTable.Kind.MBR ? R.string.partition_mbr :
+                        result.partitionStyle == PartitionTable.Kind.GPT_CANDIDATE
+                                ? R.string.partition_gpt_candidate : R.string.partition_unrecognized)));
+                ventoy.setText(getString(R.string.ventoy_value, getString(metadata != null
+                        ? R.string.ventoy_identified
+                        : result.status == VentoyDeviceInspector.Status.POSSIBLE_VENTOY
+                                ? R.string.ventoy_possible : R.string.ventoy_not_recognized)));
                 if (metadata != null) {
                     partition.setText(getString(R.string.partition_value,
                             getString(metadata.partitionStyle == NativeVentoyBridge.PartitionStyle.MBR
@@ -429,22 +528,30 @@ public class MainActivity extends Activity {
     }
 
     private boolean nativeReady(){
-        return !destroyed && !inspecting && !topologyChanged && nativeAssetsReady &&
-                selected!=null && inspectedCapacity>0;
+        return inspectionReady() && nativeAssetsReady;
     }
 
     void chooseNativeSecureBoot(UsbDevice device,long bytes,
             VentoyDiskLayout.Scheme scheme,long reserve){
-        new AlertDialog.Builder(this).setTitle(getString(R.string.native_target_secure_boot))
+        final long generation = selectionGeneration;
+        String title = scheme == null && inspectedNative != null
+                ? getString(R.string.update_target_configuration, inspectedNative.version,
+                        getString(inspectedNative.secureBoot == NativeVentoyBridge.SecureBootStatus.ENABLED
+                                ? R.string.native_secure_boot_enabled :
+                                inspectedNative.secureBoot == NativeVentoyBridge.SecureBootStatus.DISABLED
+                                        ? R.string.native_secure_boot_disabled : R.string.native_secure_boot_unknown))
+                : getString(R.string.native_target_secure_boot);
+        optionsDialog = new AlertDialog.Builder(this).setTitle(title)
                 .setItems(new String[]{getString(R.string.native_secure_boot_enable_option),getString(R.string.native_secure_boot_disable_option)},(dialog,which)->{
-                    if(nativeReady() && device.equals(selected) && bytes==inspectedCapacity)
+                    if(nativeReady() && currentSelection(device, bytes, generation))
                         startNativePreview(device,bytes,scheme,reserve,which==0);
                 }).setNegativeButton(android.R.string.cancel,null).show();
     }
 
     void startNativePreview(UsbDevice device,long bytes,
             VentoyDiskLayout.Scheme scheme,long reserve,boolean secure){
-        if(!nativeReady() || !device.equals(selected) || bytes!=inspectedCapacity) return;
+        if(!nativeReady() || !device.equals(selected) || bytes!=inspectedCapacity
+                || (scheme == null && inspectedNative == null)) return;
         NativeVentoyBridge.InstallationConfiguration config=null;
         try {
             if(scheme!=null) config=nativeConfiguration(scheme,reserve,secure);
@@ -455,7 +562,8 @@ public class MainActivity extends Activity {
         RadioGroup group=(RadioGroup)deviceList.getChildAt(0);
         for(int i=0;i<group.getChildCount();i++) group.getChildAt(i).setEnabled(false);
         progress.setVisibility(View.VISIBLE);
-        liveInstallation=new OperationProgressDialog.Live(this,controller::cancelInstallation);
+        if(liveInstallation != null) liveInstallation.dismiss();
+        liveInstallation=new OperationProgressDialog.Live(this, scheme == null, true, controller::cancelInstallation);
         final NativeVentoyBridge.InstallationConfiguration requested=config;
         VentoyDeviceController.NativeCallback callback=new VentoyDeviceController.NativeCallback(){
             private boolean reviewed, cancelled;
@@ -490,8 +598,8 @@ public class MainActivity extends Activity {
                             controller.approveNative(approval,false);
                             return;
                         }
-                        dialog.setTitle(getString(R.string.native_plan_title)+" ("+
-                                java.text.NumberFormat.getIntegerInstance().format((remaining+999)/1000)+" s)");
+                        dialog.setTitle(getString(R.string.native_plan_countdown,
+                                (remaining + 999) / 1000));
                         nativeHandler.postDelayed(this,Math.min(250L,remaining));
                     }
                 });
@@ -515,7 +623,10 @@ public class MainActivity extends Activity {
             private void finish(boolean changed,String message){
                 if(!current()) return;
                 if(nativeConfirmation!=null){nativeConfirmation.dismiss();nativeConfirmation=null;}
-                if(liveInstallation!=null){liveInstallation.dismiss();liveInstallation=null;}
+                if(liveInstallation!=null){
+                    if(activityStarted) liveInstallation.finishPreview(message);
+                    else { liveInstallation.dismiss(); liveInstallation=null; }
+                }
                 nativeOperation=false;
                 clearDetails();finishInspection();
                 status.setText(changed?getString(R.string.native_operation_partial_failure,message):message);
@@ -580,6 +691,7 @@ public class MainActivity extends Activity {
         nativeGeneration++;
         nativeHandler.removeCallbacksAndMessages(null);
         if(nativeConfirmation!=null) nativeConfirmation.dismiss();
+        if(optionsDialog!=null) optionsDialog.dismiss();
         if (liveInstallation != null) liveInstallation.dismiss();
         if (monitor != null) monitor.close();
         if (controller != null) controller.close();

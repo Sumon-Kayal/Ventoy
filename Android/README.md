@@ -35,7 +35,7 @@ The release branch is `Android-release`; active development takes place in `for-
 
 ## Development status
 
-The application implements USB mass-storage discovery, permission handling, BOT transport, SCSI block access, REQUEST SENSE diagnostics, MBR/GPT inspection, heuristic Ventoy detection, settings and installation dialog previews. GET MAX LUN discovers logical units, but production commands remain restricted to LUN 0. The optional JNI backend uses usbfs endpoint recovery to reset host and device endpoint state; unsuccessful recovery closes the transport. Failed writes are not automatically replayed. The confirmation action is preview-only. Cancellation checks occur between verified EFI write batches and other installation stages. Physical USB qualification remains pending.
+The application implements USB mass-storage discovery, permission handling, BOT transport, SCSI block access, REQUEST SENSE diagnostics, MBR/GPT inspection, heuristic Ventoy detection, an adaptive light/dark interface and read-only installation/update review workflows. GET MAX LUN discovers logical units, but production commands remain restricted to LUN 0. The optional JNI backend uses usbfs endpoint recovery to reset host and device endpoint state; unsuccessful recovery closes the transport. Failed writes are not automatically replayed. The confirmation action is preview-only. Cancellation checks occur between verified EFI write batches and other installation stages. Physical USB qualification remains pending.
 
 Public installation and update operations remain disabled. Native installation and update engines are implemented in development source, but their compilation, integration, physical USB behavior and boot compatibility have not been established for the current branch. This is an independent Android implementation of Ventoy disk operations, not a drop-in build of the desktop installer.
 
@@ -133,11 +133,12 @@ The Gradle verifier checks the manifest digest, required files, asset digests an
 
 ## Read-only native operation workflow
 
-1. Connect a compatible USB OTG device, select it and inspect its capacity and installation metadata.
-2. If trusted native assets are available, choose native installation or update preflight. Update also requires identified installation metadata.
-3. Select the target Secure Boot configuration; installation additionally selects MBR/GPT and reserved space in MiB.
-4. Review the bound device, capacity, disk UUID, partition geometry, versions and safety warnings.
-5. Complete the review or cancel. Neither action authorizes writes in the public application.
+1. Connect a compatible USB OTG device, select it and inspect its capacity and installation metadata. The main screen shows asset availability and explains disabled actions.
+2. Choose **Review installation options**, then select MBR/GPT, Secure Boot and reserved space in MiB. The dialog estimates the data and EFI partition sizes using 512-byte sectors. Devices above the MBR addressing limit require GPT.
+3. Without trusted native assets, review a geometry-only summary; no native operation is started. With trusted assets, the controller prepares a read-only native installation plan.
+4. **Review update options** requires identified installation metadata and trusted assets. Select the desired Secure Boot configuration; the existing partition layout is not editable for an update.
+5. Review the bound device, capacity, disk UUID, partition geometry, versions and safety warnings within the confirmation window. Progress shows actual stages rather than simulated percentages.
+6. Complete the review or cancel. Both paths explicitly reject production writes, and the result remains visible until dismissed. A refresh, device change or stopped activity invalidates open configuration dialogs.
 
 The controller retains an exclusive lease and the same transport across preflight and a bounded confirmation window. Approval is single-use. Cancellation, expiration, disconnection, permission loss, asset authentication, preflight, execution and cleanup failures are classified separately. Partial failures carry a disk-modification warning. Activity lifecycle and operation-generation checks suppress stale UI callbacks. The production execution gate remains disabled independently of the UI.
 

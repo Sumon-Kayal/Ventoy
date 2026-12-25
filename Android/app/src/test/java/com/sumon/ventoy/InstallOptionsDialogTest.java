@@ -76,4 +76,27 @@ public class InstallOptionsDialogTest {
             dialog.dismiss();
         }
     }
+    @Test public void oneFormReturnsSchemeReservationAndSecureBoot() {
+        try (org.robolectric.android.controller.ActivityController<Activity> controller =
+                     Robolectric.buildActivity(Activity.class).setup()) {
+            Object[] selected = new Object[3];
+            InstallOptionsDialog.showPreview(controller.get(), 32 * GIB, (scheme, reserve, secure) -> {
+                selected[0] = scheme;
+                selected[1] = reserve;
+                selected[2] = secure;
+            });
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            View root = dialog.getWindow().getDecorView();
+            find(root, RadioButton.class, controller.get().getString(R.string.partition_gpt)).performClick();
+            find(root, EditText.class, null).setText("16");
+            android.widget.CheckBox secureBoot = find(root, android.widget.CheckBox.class, null);
+            assertTrue(secureBoot.isChecked());
+            secureBoot.setChecked(false);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            assertEquals(VentoyDiskLayout.Scheme.GPT, selected[0]);
+            assertEquals(16L, selected[1]);
+            assertEquals(false, selected[2]);
+        }
+    }
+
 }

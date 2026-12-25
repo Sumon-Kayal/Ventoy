@@ -38,13 +38,13 @@ public class MainActivityTest {
             MainActivity activity = controller.get();
             assertEnabled(activity, R.string.refresh_devices, true);
             assertEnabled(activity, R.string.inspect_device, false);
-            assertEnabled(activity, R.string.install_options_title, false);
-            assertEnabled(activity, R.string.confirm_install_title, false);
+            assertEnabled(activity, R.string.preview_install, false);
+            assertEnabled(activity, R.string.preview_update, false);
             findButton(activity.getWindow().getDecorView(),
                     activity.getString(R.string.refresh_devices)).performClick();
             assertEnabled(activity, R.string.inspect_device, false);
-            assertEnabled(activity, R.string.install_options_title, false);
-            assertEnabled(activity, R.string.confirm_install_title, false);
+            assertEnabled(activity, R.string.preview_install, false);
+            assertEnabled(activity, R.string.preview_update, false);
         } finally {
             controller.pause().stop().destroy();
         }
@@ -54,8 +54,13 @@ public class MainActivityTest {
         var controller = Robolectric.buildActivity(MainActivity.class).setup();
         try {
             MainActivity activity = controller.get();
-            assertEnabled(activity, R.string.install_unavailable, false);
-            assertEnabled(activity, R.string.update_unavailable, false);
+            for (int label : new int[]{R.string.install_unavailable, R.string.update_unavailable,
+                    R.string.confirm_install_title, R.string.install_progress_title,
+                    R.string.update_progress_title}) {
+                assertNull(findButton(activity.getWindow().getDecorView(), activity.getString(label)));
+            }
+            assertEnabled(activity, R.string.preview_install, false);
+            assertEnabled(activity, R.string.preview_update, false);
         } finally {
             controller.pause().stop().destroy();
         }
@@ -68,28 +73,29 @@ public class MainActivityTest {
         org.robolectric.util.ReflectionHelpers.callInstanceMethod(activity,"updatePreviewControls");
     }
 
-    @Test public void nativePreflightRequiresAssetsAndFreshInspection(){
+    @Test public void installationPreviewRequiresFreshInspectionAndUsesAssetsWhenAvailable(){
         var lifecycle=Robolectric.buildActivity(MainActivity.class).setup();
         try{
             MainActivity a=lifecycle.get();
-            assertEnabled(a,R.string.native_install_preflight,false);
-            assertEnabled(a,R.string.native_update_preflight,false);
+            assertEnabled(a,R.string.preview_install,false);
+            assertEnabled(a,R.string.preview_update,false);
             android.hardware.usb.UsbDevice device=org.robolectric.util.ReflectionHelpers.newInstance(
                     android.hardware.usb.UsbDevice.class);
             set(a,"selected",device);set(a,"inspectedCapacity",256L*1024*1024);
             set(a,"topologyChanged",false);set(a,"nativeAssetsReady",false);
             refreshControls(a);
-            assertEnabled(a,R.string.native_install_preflight,false);
-            assertEnabled(a,R.string.install_options_title,true);
+            // Install still supports a geometry-only review without trusted assets.
+            assertEnabled(a,R.string.preview_install,true);
+            assertEnabled(a,R.string.preview_update,false);
             set(a,"nativeAssetsReady",true);refreshControls(a);
-            assertEnabled(a,R.string.native_install_preflight,true);
-            assertEnabled(a,R.string.native_update_preflight,false);
+            assertEnabled(a,R.string.preview_install,true);
+            assertEnabled(a,R.string.preview_update,false);
             set(a,"topologyChanged",true);refreshControls(a);
-            assertEnabled(a,R.string.native_install_preflight,false);
+            assertEnabled(a,R.string.preview_install,false);
             set(a,"topologyChanged",false);set(a,"inspecting",true);refreshControls(a);
-            assertEnabled(a,R.string.native_install_preflight,false);
-            assertEnabled(a,R.string.install_unavailable,false);
-            assertEnabled(a,R.string.update_unavailable,false);
+            assertEnabled(a,R.string.preview_install,false);
+            assertNull(findButton(a.getWindow().getDecorView(), a.getString(R.string.install_unavailable)));
+            assertNull(findButton(a.getWindow().getDecorView(), a.getString(R.string.update_unavailable)));
         }finally{lifecycle.pause().stop().destroy();}
     }
 
@@ -108,9 +114,9 @@ public class MainActivityTest {
             set(a,"inspectedCapacity",blocks*512);
             set(a,"topologyChanged",false);set(a,"nativeAssetsReady",true);
             set(a,"inspectedNative",info);refreshControls(a);
-            assertEnabled(a,R.string.native_update_preflight,true);
+            assertEnabled(a,R.string.preview_update,true);
             set(a,"inspectedNative",null);refreshControls(a);
-            assertEnabled(a,R.string.native_update_preflight,false);
+            assertEnabled(a,R.string.preview_update,false);
         }finally{lifecycle.pause().stop().destroy();}
     }
 
@@ -192,8 +198,8 @@ public class MainActivityTest {
             android.app.AlertDialog stale=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             stale.getListView().performItemClick(stale.getListView().getChildAt(0),0,0);
             assertFalse(a.started);
-            assertEnabled(a,R.string.install_unavailable,false);
-            assertEnabled(a,R.string.update_unavailable,false);
+            assertNull(findButton(a.getWindow().getDecorView(), a.getString(R.string.install_unavailable)));
+            assertNull(findButton(a.getWindow().getDecorView(), a.getString(R.string.update_unavailable)));
         }finally{lifecycle.pause().stop().destroy();}
     }
 
@@ -304,10 +310,10 @@ public class MainActivityTest {
             java.util.concurrent.CountDownLatch decision=org.robolectric.util.ReflectionHelpers.getField(approval,"decision");
             assertEquals(0L,decision.getCount());
             assertFalse(c.approveNative(approval,true));
-            assertEnabled(a,R.string.native_install_preflight,false);
-            assertEnabled(a,R.string.native_update_preflight,false);
-            assertEnabled(a,R.string.install_unavailable,false);
-            assertEnabled(a,R.string.update_unavailable,false);
+            assertEnabled(a,R.string.preview_install,false);
+            assertEnabled(a,R.string.preview_update,false);
+            assertNull(findButton(a.getWindow().getDecorView(), a.getString(R.string.install_unavailable)));
+            assertNull(findButton(a.getWindow().getDecorView(), a.getString(R.string.update_unavailable)));
         }finally{lifecycle.destroy();}
     }
 
@@ -343,10 +349,64 @@ public class MainActivityTest {
             android.widget.TextView label=org.robolectric.util.ReflectionHelpers.getField(a,"nativeAssetStatus");
             assertEquals(a.getString(R.string.native_assets_unavailable),label.getText().toString());
             assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getField(a,"nativeAssetsReady"));
-            assertEnabled(a,R.string.native_install_preflight,false);
-            assertEnabled(a,R.string.native_update_preflight,false);
-            assertEnabled(a,R.string.install_unavailable,false);
-            assertEnabled(a,R.string.update_unavailable,false);
+            assertEnabled(a,R.string.preview_install,false);
+            assertEnabled(a,R.string.preview_update,false);
+            assertNull(findButton(a.getWindow().getDecorView(), a.getString(R.string.install_unavailable)));
+            assertNull(findButton(a.getWindow().getDecorView(), a.getString(R.string.update_unavailable)));
         }finally{lifecycle.pause().stop().destroy();}
     }
+    @Test public void unifiedInstallationPassesSecureBootAndRejectsStaleReview() {
+        var lifecycle = Robolectric.buildActivity(PreviewActivity.class).setup();
+        try {
+            PreviewActivity a = lifecycle.get();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            android.hardware.usb.UsbDevice device = org.robolectric.util.ReflectionHelpers.newInstance(
+                    android.hardware.usb.UsbDevice.class);
+            org.robolectric.util.ReflectionHelpers.setField(device, "mName", "/dev/bus/usb/001/011");
+            set(a, "selected", device);
+            set(a, "inspectedCapacity", 268435456L);
+            set(a, "topologyChanged", false);
+            refreshControls(a);
+            Button install = findButton(a.getWindow().getDecorView(), a.getString(R.string.preview_install));
+            install.performClick();
+            android.app.AlertDialog dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dialog);
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            assertTrue(a.started);
+            assertTrue(a.secure);
+            assertEquals(VentoyDiskLayout.Scheme.MBR, a.scheme);
+
+            a.started = false;
+            install.performClick();
+            dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            set(a, "selectionGeneration", 99L);
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            assertFalse(a.started);
+        } finally { lifecycle.pause().stop().destroy(); }
+    }
+
+    @Test public void geometryReviewWithoutAssetsNeverStartsNativePreflight() {
+        var lifecycle = Robolectric.buildActivity(UnavailableAssetsActivity.class).setup();
+        try {
+            UnavailableAssetsActivity a = lifecycle.get();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            android.hardware.usb.UsbDevice device = org.robolectric.util.ReflectionHelpers.newInstance(
+                    android.hardware.usb.UsbDevice.class);
+            org.robolectric.util.ReflectionHelpers.setField(device, "mName", "/dev/bus/usb/001/011");
+            set(a, "selected", device);
+            set(a, "inspectedCapacity", 268435456L);
+            set(a, "topologyChanged", false);
+            refreshControls(a);
+            findButton(a.getWindow().getDecorView(), a.getString(R.string.preview_install)).performClick();
+            android.app.AlertDialog options = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            options.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            android.app.AlertDialog review = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertNotSame(options, review);
+            assertTrue(org.robolectric.Shadows.shadowOf(review).getMessage().toString()
+                    .contains(a.getString(R.string.layout_review_only)));
+            assertFalse(a.started);
+            assertEnabled(a, R.string.preview_update, false);
+        } finally { lifecycle.pause().stop().destroy(); }
+    }
+
 }
