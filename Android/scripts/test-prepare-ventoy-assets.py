@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host-only synthetic regression tests; no root or physical disks required."""
 import gzip
+import io
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -24,16 +25,19 @@ class AssetTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def image(self, scheme):
-        path = self.root / (scheme + ".img")
+    def image(self, scheme, variant=1):
+        path = self.root / f"{scheme}-{variant}.img"
         sectors = 131072
         mbr = bytearray(512)
         mbr[510:] = b"\x55\xaa"
         mbr[0] = 0xeb
+        mbr[384:400] = bytes([variant])*16
+        mbr[440:444] = bytes([variant])*4
         with path.open("wb") as f:
             f.truncate(sectors * 512)
             if scheme == "gpt":
                 mbr[450] = 0xee
+                mbr[92] = 0x22
                 entries = bytearray(16384)
                 entries[0] = 1
                 entries[128] = 2
@@ -58,6 +62,11 @@ class AssetTests(unittest.TestCase):
             f.write(mbr)
             f.seek(start * 512)
             f.write(b"CORE")
+            if scheme == "gpt":
+                f.seek(17908)
+                f.write(b"\x23")
+            f.seek(2048*512-4)
+            f.write(b"TAIL")
             f.seek(32768 * 512)
             f.write(b"EFI!")
         return path
@@ -68,10 +77,42 @@ class AssetTests(unittest.TestCase):
                 mbr, core, lba, efi = P.extract(self.image(scheme), scheme)
                 self.assertEqual(lba, start)
                 self.assertEqual(mbr[510:], b"\x55\xaa")
-                self.assertEqual(len(core), (2040-start)*512)
+                self.assertEqual(len(core), (2048-start)*512)
                 self.assertEqual(core[:4], b"CORE")
+                self.assertEqual(core[-4:], b"TAIL")
+                if scheme == "gpt":
+                    self.assertEqual(mbr[92], 0x22)
+                    self.assertEqual(core[500], 0x23)
                 self.assertEqual(len(efi), P.EFI_SIZE)
                 self.assertEqual(efi[:4], b"EFI!")
+
+    def test_normalized_identity(self):
+        for scheme in ("mbr", "gpt"):
+            first = P.extract(self.image(scheme, 1), scheme)
+            second = P.extract(self.image(scheme, 2), scheme)
+            self.assertNotEqual(first[0][384:400], second[0][384:400])
+            self.assertNotEqual(first[0][440:444], second[0][440:444])
+            normalized = P.normalized_bootstrap(first[0])
+            self.assertEqual(len(normalized), 440)
+            self.assertEqual(normalized[384:400], bytes(16))
+            self.assertEqual(normalized[:384], first[0][:384])
+            self.assertEqual(normalized[400:], first[0][400:440])
+            self.assertEqual(normalized, P.normalized_bootstrap(second[0]))
+            self.assertEqual(first[1], second[1])
+
+    def test_invalid_gpt_patches(self):
+        for offset in (92, 17908):
+            with self.subTest(offset=offset):
+                path = self.image("gpt")
+                with path.open("r+b") as f:
+                    f.seek(offset)
+                    f.write(bytes(1))
+                with self.assertRaisesRegex(ValueError, "patch"):
+                    P.extract(path, "gpt")
+
+    def test_invalid_scheme(self):
+        with self.assertRaises(ValueError):
+            P.extract(self.image("mbr"), "unknown")
 
     def test_invalid_geometry(self):
         path = self.image("mbr")
@@ -139,12 +180,16 @@ class AssetTests(unittest.TestCase):
         (release / "ventoy/ventoy.disk.img.xz").write_bytes(lzma.compress(bytes(P.EFI_SIZE)))
         mbr = self.image("mbr")
         gpt = self.image("gpt")
+        mbr_plain = self.image("mbr", 2)
+        gpt_plain = self.image("gpt", 2)
         out = self.root / "output"
         args = ["prepare", "--release", str(release), "--mbr-secure", str(mbr),
-                "--mbr-plain", str(mbr), "--gpt-secure", str(gpt),
-                "--gpt-plain", str(gpt), "--output", str(out)]
+                "--mbr-plain", str(mbr_plain), "--gpt-secure", str(gpt),
+                "--gpt-plain", str(gpt_plain), "--output", str(out)]
         with patch.object(sys, "argv", args), patch.object(P, "inspect_efi", return_value="1.0.99"):
             P.main()
+            with patch.object(sys, "argv", args[:-1]+[str(self.root / "repeat")]):
+                P.main()
             with self.assertRaisesRegex(ValueError, "already exists"):
                 P.main()
         manifest = dict(line.split("=", 1) for line in
@@ -155,12 +200,30 @@ class AssetTests(unittest.TestCase):
             if path.name == "manifest.properties":
                 continue
             data = path.read_bytes()
+            self.assertEqual(data, (self.root / "repeat" / path.name).read_bytes())
             self.assertEqual(manifest[path.name+".sha256"], hashlib.sha256(data).hexdigest())
             if path.suffix == ".gz":
                 raw = gzip.decompress(data)
                 self.assertEqual(len(raw), P.EFI_SIZE)
                 self.assertEqual(manifest[path.name[:-3]+".sha256"], hashlib.sha256(raw).hexdigest())
-                self.assertEqual(data, gzip.compress(raw, compresslevel=9, mtime=0))
+                buffer = io.BytesIO()
+                with gzip.GzipFile(filename="", mode="wb", fileobj=buffer,
+                                   compresslevel=9, mtime=0) as stream:
+                    stream.write(raw)
+                self.assertEqual(data, buffer.getvalue())
+        self.assertEqual((out/"manifest.properties").read_bytes(),
+                         (self.root/"repeat"/"manifest.properties").read_bytes())
+        for scheme, start in (("mbr", 1), ("gpt", 34)):
+            boot = (out/f"boot-{scheme}.img").read_bytes()
+            core = (out/f"core-{scheme}.img").read_bytes()
+            self.assertEqual(len(boot), 512)
+            self.assertEqual(boot[384:400], bytes(16))
+            self.assertEqual(boot[440:510], bytes(70))
+            self.assertEqual(boot[510:], b"\x55\xaa")
+            self.assertEqual(len(core), (2048-start)*512)
+            if scheme == "gpt":
+                self.assertEqual(boot[92], 0x22)
+                self.assertEqual(core[500], 0x23)
         self.assertEqual(manifest["core-mbr.img.lba"], "1")
         self.assertEqual(manifest["core-gpt.img.lba"], "34")
 
