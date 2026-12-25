@@ -114,6 +114,30 @@ int ventoy_android_inspect_layout(const ventoy_android_block_io *io,
         candidate.efi_sectors > limit - candidate.efi_start) return -EINVAL;
     candidate.reserved_tail_sectors =
         limit - candidate.efi_start - candidate.efi_sectors;
+    uint64_t tail=candidate.efi_start+candidate.efi_sectors;
+    uint64_t starts[126],ends[126];
+    unsigned used=0;
+    unsigned count=candidate.style==VENTOY_ANDROID_GPT?128:4;
+    for(unsigned i=2;i<count;++i) {
+        uint64_t start,end;
+        if(candidate.style==VENTOY_ANDROID_GPT) {
+            const uint8_t *p=entries+i*128;
+            static const uint8_t zero[16]={0};
+            if(!memcmp(p,zero,16)) continue;
+            start=le64(p+32); end=le64(p+40);
+            if(end<start || end>=limit) return -EINVAL;
+            ++end;
+        } else {
+            const uint8_t *p=mbr+446+i*16;
+            if(!p[4]) continue;
+            if(p[4]==0x05 || p[4]==0x0f || p[4]==0x85 || p[4]==0xee) return -EINVAL;
+            start=le32(p+8); end=start+le32(p+12);
+        }
+        if(start<tail || end<=start || end>limit) return -EINVAL;
+        for(unsigned j=0;j<used;++j)
+            if(start<ends[j] && starts[j]<end) return -EINVAL;
+        starts[used]=start; ends[used++]=end;
+    }
     *layout = candidate;
     return 0;
 }
