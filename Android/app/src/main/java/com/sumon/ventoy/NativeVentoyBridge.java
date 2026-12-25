@@ -46,4 +46,34 @@ final class NativeVentoyBridge {
 
     private static native int readNative(ScsiBlockDevice device, long lba,
                                          int count, ByteBuffer destination);
+
+    /** Internal only: caller must obtain explicit authorization for disk writes. */
+    static void writeVerified(ScsiBlockDevice device, long lba, int count,
+                              ByteBuffer source) throws IOException {
+        Objects.requireNonNull(device, "device");
+        Objects.requireNonNull(source, "source");
+        if (device.getBlockSize() != 512 || lba < 0 || count <= 0
+                || lba >= device.getBlockCount()
+                || count > device.getBlockCount() - lba)
+            throw new IllegalArgumentException("Unsupported block range");
+        long bytes = (long) count * 512;
+        if (!source.isDirect() || bytes > source.remaining())
+            throw new IllegalArgumentException("Direct source buffer required");
+        if (Thread.currentThread().isInterrupted())
+            throw new IOException("Native write cancelled");
+        if (!AVAILABLE) throw new IOException("Native Ventoy library unavailable");
+        int result;
+        try {
+            result = writeNative(device, lba, count, source.slice());
+        } catch (UnsatisfiedLinkError failure) {
+            throw new IOException("Native Ventoy write binding unavailable", failure);
+        }
+        if (result != 0)
+            throw new IOException("Native write failed: " + result
+                    + "; disk contents may have changed");
+        source.position(source.position() + (int) bytes);
+    }
+
+    private static native int writeNative(ScsiBlockDevice device, long lba,
+                                          int count, ByteBuffer source);
 }
