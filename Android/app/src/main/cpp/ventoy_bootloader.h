@@ -102,8 +102,8 @@ int ventoy_android_install_bootloader(
  * Installation uses the supplied UUID; update reads and preserves the
  * existing UUID before publishing bootstrap code. Verification must compare
  * against the effective per-device bootstrap, not the raw release template.
- * The implementation and callers are pending migration; do not call these
- * declarations until the corresponding implementation is linked.
+ * These identity-aware entry points are implemented in ventoy_bootloader.c.
+ * Callers must supply a validated identity policy.
  */
 int ventoy_android_validate_boot_assets_with_identity(
     const ventoy_android_block_io *io,
