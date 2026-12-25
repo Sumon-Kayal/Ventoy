@@ -37,6 +37,26 @@
 #include "fat_string.h"
 #include "fat_misc.h"
 
+/* Only Android sessions register a guard; desktop callers retain defaults. */
+#if defined(_MSC_VER)
+static __declspec(thread) int (*traversal_guard)(int);
+#else
+static __thread int (*traversal_guard)(int);
+#endif
+void fatfs_set_traversal_guard(int (*guard)(int))
+{
+    traversal_guard = guard;
+}
+static int traversal_stopped(int corrupt)
+{
+    return traversal_guard && traversal_guard(corrupt);
+}
+static int traversal_corrupt(void)
+{
+    (void)traversal_stopped(1);
+    return 0;
+}
+
 //-----------------------------------------------------------------------------
 // fatfs_init: Load FAT Parameters
 //-----------------------------------------------------------------------------
@@ -225,6 +245,8 @@ int fatfs_sector_reader(struct fatfs *fs, uint32 start_cluster, uint32 offset, u
     uint32 i;
     uint32 lba;
 
+    if (traversal_stopped(0)) return 0;
+
     // FAT16 Root directory
     if (fs->fat_type == FAT_TYPE_16 && start_cluster == 0)
     {
@@ -240,7 +262,7 @@ int fatfs_sector_reader(struct fatfs *fs, uint32 start_cluster, uint32 offset, u
         cluster_chain = start_cluster;
 
         // Find parameters
-        if (!fs->sectors_per_cluster) return 0;
+        if (!fs->sectors_per_cluster) return traversal_corrupt();
         cluster_to_read = offset / fs->sectors_per_cluster;
         sector_to_read = offset - (cluster_to_read*fs->sectors_per_cluster);
 
@@ -253,16 +275,18 @@ int fatfs_sector_reader(struct fatfs *fs, uint32 start_cluster, uint32 offset, u
             unsigned long long span = 1, distance = 0;
             if (cluster_to_read >= entries || cluster_chain < 2 ||
                 cluster_chain >= entries || cluster_chain >= 0x0ffffff0UL)
-                return 0;
+                return traversal_corrupt();
             for (i=0; i<cluster_to_read; i++)
             {
+                if (traversal_stopped(0)) return 0;
                 cluster_chain = fatfs_find_next_cluster(fs, cluster_chain);
+                if (cluster_chain == FAT32_LAST_CLUSTER) return 0;
                 if (cluster_chain < 2 || cluster_chain >= entries ||
                     cluster_chain >= 0x0ffffff0UL ||
                     (fs->fat_type == FAT_TYPE_16 && cluster_chain >= 0xfff0UL))
-                    return 0;
+                    return traversal_corrupt();
                 if (cluster_chain == checkpoint)
-                    return 0;
+                    return traversal_corrupt();
                 if (++distance == span)
                 {
                     checkpoint = cluster_chain;
