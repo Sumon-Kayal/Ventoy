@@ -31,6 +31,52 @@ final class VentoyAssetManager {
         this.manifestDigest=trustedManifestDigest.clone();
     }
 
+    /** Empty configuration is intentionally preview-only, never an implicit trust anchor. */
+    static boolean hasConfiguredTrustAnchor() {
+        return BuildConfig.VENTOY_MANIFEST_SHA256.matches("[0-9a-fA-F]{64}");
+    }
+
+    /** Authenticate the packaged manifest before exposing a runtime loader.
+     * Individual assets are authenticated again when prepared for an operation. */
+    static VentoyAssetManager fromBuildConfig(AssetManager assets) throws IOException {
+        String configured=BuildConfig.VENTOY_MANIFEST_SHA256;
+        if (configured.isEmpty())
+            throw new IOException("No trusted Ventoy assets configured; preview-only build");
+        byte[] digest;
+        try {
+            digest=parseDigest(configured);
+        } catch (IOException e) {
+            throw new IOException("Invalid build-time Ventoy manifest SHA-256",e);
+        }
+        VentoyAssetManager manager=new VentoyAssetManager(assets,digest);
+        Properties manifest=manager.authenticatedManifest(null);
+        for (String name:new String[]{"boot-mbr.img","boot-gpt.img","core-mbr.img",
+                "core-gpt.img","efi-secure.img.gz","efi-plain.img.gz"}) {
+            parseDigest(manifest.getProperty(name+".sha256"));
+            try (InputStream in=assets.open(ROOT+name,AssetManager.ACCESS_STREAMING)) {
+                if (in.read()==-1) throw new IOException("Empty Ventoy asset: "+name);
+            } catch (IOException e) {
+                throw new IOException("Missing or unreadable Ventoy asset: "+name,e);
+            }
+        }
+        parseDigest(manifest.getProperty("efi-secure.img.sha256"));
+        parseDigest(manifest.getProperty("efi-plain.img.sha256"));
+        number(manifest,"core-mbr.img.lba",1,1);
+        number(manifest,"core-gpt.img.lba",34,34);
+        return manager;
+    }
+
+    /** Availability is a manifest and inventory check, not authorization to write. */
+    static boolean hasAvailableAssets(AssetManager assets) {
+        if (!hasConfiguredTrustAnchor()) return false;
+        try {
+            fromBuildConfig(assets);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     static final class PreparedAssets {
         final String version;
         final NativeVentoyBridge.PartitionStyle style;
@@ -68,7 +114,13 @@ final class VentoyAssetManager {
     private byte[] read(String name,int max,NativeVentoyBridge.OperationListener listener)
             throws IOException {
         checkCancelled(listener);
-        try (InputStream in=assets.open(ROOT+name,AssetManager.ACCESS_STREAMING)) {
+        InputStream opened;
+        try {
+            opened=assets.open(ROOT+name,AssetManager.ACCESS_STREAMING);
+        } catch (IOException e) {
+            throw new IOException("Missing or unreadable Ventoy asset: "+name,e);
+        }
+        try (InputStream in=opened) {
             return readBounded(in,max,listener);
         }
     }
@@ -105,15 +157,8 @@ final class VentoyAssetManager {
         return n;
     }
 
-    /** Manifest format 1: fixed filenames, per-file SHA-256 and core LBA.
-     * Release tooling must prepare scheme-specific core images and EFI variants
-     * using upstream-compatible transformations before packaging. EFI gzip
-     * containers are bounded and authenticated before decompression.
-     * Bootstrap templates must have a zeroed reference UUID; the native
-     * engine injects or preserves the actual disk identity at execution. */
-    PreparedAssets prepare(NativeVentoyBridge.PartitionStyle style,boolean secureBoot,
-            NativeVentoyBridge.OperationListener listener) throws IOException {
-        Objects.requireNonNull(style,"style");
+    private Properties authenticatedManifest(NativeVentoyBridge.OperationListener listener)
+            throws IOException {
         byte[] manifest=read("manifest.properties",16384,listener);
         verify(manifest,manifestDigest,listener);
         Properties p=new Properties();
@@ -126,6 +171,20 @@ final class VentoyAssetManager {
         String version=p.getProperty("version");
         if(version==null || !version.matches("[0-9][A-Za-z0-9._-]{0,62}"))
             throw new IOException("Invalid Ventoy asset version");
+        return p;
+    }
+
+    /** Manifest format 1: fixed filenames, per-file SHA-256 and core LBA.
+     * Release tooling must prepare scheme-specific core images and EFI variants
+     * using upstream-compatible transformations before packaging. EFI gzip
+     * containers are bounded and authenticated before decompression.
+     * Bootstrap templates must have a zeroed reference UUID; the native
+     * engine injects or preserves the actual disk identity at execution. */
+    PreparedAssets prepare(NativeVentoyBridge.PartitionStyle style,boolean secureBoot,
+            NativeVentoyBridge.OperationListener listener) throws IOException {
+        Objects.requireNonNull(style,"style");
+        Properties p=authenticatedManifest(listener);
+        String version=p.getProperty("version");
         String scheme=style==NativeVentoyBridge.PartitionStyle.GPT?"gpt":"mbr";
         String mode=secureBoot?"secure":"plain";
         String mbrName="boot-"+scheme+".img";
