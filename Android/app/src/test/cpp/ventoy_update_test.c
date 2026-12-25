@@ -182,6 +182,8 @@ static void identity_setup(ventoy_android_partition_style style) {
         .identity={.policy=VENTOY_ANDROID_BOOT_UUID_PRESERVE}};
     allowed_start=style==VENTOY_ANDROID_GPT?34:1;
     allowed_end=2048;
+    memset(disk+2040,0xa5,8*512);
+    memcpy(before+2040,disk+2040,8*512);
     identity_guard=true;
     memset(full_core,0x37,sizeof full_core);
     memset(mbr+384,0,16);
@@ -208,7 +210,8 @@ static void identity_success(ventoy_android_partition_style style) {
     memcpy(expected+384,before[0]+384,16);
     assert(!memcmp(disk[0],expected,sizeof expected));
     assert(!memcmp(disk[0]+440,before[0]+440,72));
-    assert(!memcmp(disk+allowed_start,full_core,identified.options.boot.core_image_size));
+    assert(!memcmp(disk+allowed_start,full_core,(2040-allowed_start)*512));
+    assert(!memcmp(disk+2040,before+2040,8*512));
     assert(!memcmp(disk+partitions.layout.efi_start,image,sizeof image));
     for(uint64_t i=1;i<DISK_SECTORS;++i)
         if (!(i>=allowed_start && i<allowed_end) &&
@@ -221,7 +224,7 @@ static void identity_success(ventoy_android_partition_style style) {
     assert(info.secure_boot==VENTOY_ANDROID_SECURE_BOOT_ENABLED);
     unsigned w=writes,f=flushes;
     assert(!ventoy_android_verify_update_with_identity(&ro,&identified,&bound));
-    const uint64_t bad[]={0,0,allowed_start,2047,partitions.layout.efi_start+65535};
+    const uint64_t bad[]={0,0,allowed_start,2039,partitions.layout.efi_start+65535};
     const unsigned offsets[]={384,0,0,511,0};
     for(unsigned i=0;i<sizeof bad/sizeof bad[0];++i) {
         disk[bad[i]][offsets[i]]^=1;
