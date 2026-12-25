@@ -233,10 +233,18 @@ static int verify_installation(
         if (rc) return rc;
         rc = ventoy_android_read(io, 2, 1, entries);
         if (rc) return rc;
+        static const uint8_t basic[16]={0xa2,0xa0,0xd0,0xeb,0xe5,0xb9,0x33,0x44,0x87,0xc0,0x68,0xb6,0xb7,0x26,0x99,0xc7};
+        static const uint8_t esp[16]={0x28,0x73,0x2a,0xc1,0x1f,0xf8,0xd2,0x11,0xba,0x4b,0x00,0xa0,0xc9,0x3e,0xc9,0x3b};
+        if (memcmp(entries+128,current.partitions.efi_system_type?esp:basic,16)) return -EIO;
         if (memcmp(header + 56, options->disk_guid, 16) ||
             memcmp(entries + 16, options->data_guid, 16) ||
             memcmp(entries + 128 + 16, options->efi_guid, 16))
             return -EIO;
+    } else {
+        uint8_t sector[512];
+        rc=ventoy_android_read(io,0,1,sector);
+        if(rc) return rc;
+        if(sector[466]!=(current.partitions.efi_system_type?0xef:0x0e)) return -EIO;
     }
     rc = check_cancelled(io);
     if (rc) return rc;
