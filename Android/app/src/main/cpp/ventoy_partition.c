@@ -172,6 +172,7 @@ int ventoy_android_write_partitions(const ventoy_android_block_io *io,
     gpt_entry(entries, basic_type, data_guid, l->data_start, l->data_sectors, "Ventoy");
     gpt_entry(entries + 128, plan->efi_system_type ? esp_type : basic_type,
               efi_guid, l->efi_start, l->efi_sectors, "VTOYEFI");
+    put64(entries + 128 + 48, UINT64_C(0x8000000000000000));
     uint32_t checksum = crc32(entries, sizeof entries);
     gpt_header(primary, n, false, disk_guid, checksum);
     gpt_header(backup, n, true, disk_guid, checksum);
