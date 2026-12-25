@@ -85,6 +85,9 @@ static int install_bootloader(
     uint64_t remaining = assets->core_image_size / 512;
     uint64_t lba = assets->core_start_sector;
     const uint8_t *data = assets->core_image;
+    /* Updates must never overwrite upstream's reserved sectors 2040–2047. */
+    if (identity && identity->policy == VENTOY_ANDROID_BOOT_UUID_PRESERVE &&
+        remaining > 2040 - lba) remaining = 2040 - lba;
     while (remaining) {
         uint32_t count = remaining > 32 ? 32 : (uint32_t)remaining;
         rc = write_verified(io, lba, count, data);
