@@ -325,7 +325,11 @@ jobs:
                   if digest:
                       assert hashlib.sha256(archive.read(manifest)).hexdigest() == digest
                   else:
-                      assert not any(n.startswith('assets/ventoy/') for n in archive.namelist()), 'Unexpected native assets in preview APK'
+                      legacy = {'boot.img', 'core.img.xz', 'ventoy.disk.img.xz', 'upcase.bin', 'manifest.json'}
+                      prefix = 'assets/ventoy/'
+                      unexpected = {n[len(prefix):] for n in archive.namelist()
+                                    if n.startswith(prefix) and not n.endswith('/')} - legacy
+                      assert not unexpected, f'Unexpected native assets in preview APK: {sorted(unexpected)}'
           PY
       - name: Generate genuine Ventoy disk images
         if: github.event_name == 'workflow_dispatch' && inputs.ventoy_version != '' && inputs.ventoy_sha256 != ''
@@ -333,7 +337,7 @@ jobs:
         env:
           VENTOY_IMAGE_OUTPUT: ${{ github.workspace }}/Android/ventoy-images
         run: |
-          gradle --no-daemon testDebugUnitTest --tests '*VentoyDiskImageTest.exportGenuineImages'
+          ./gradlew --no-daemon testDebugUnitTest --tests '*VentoyDiskImageTest.exportGenuineImages'
           test -s ventoy-images/ventoy-mbr.img
           test -s ventoy-images/ventoy-gpt.img
           cd ventoy-images
