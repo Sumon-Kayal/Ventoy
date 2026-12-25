@@ -341,3 +341,43 @@ int ventoy_android_format_exfat(
     if (io->cancelled && io->cancelled(io->context)) return -ECANCELED;
     return 0;
 }
+
+typedef struct {
+    const ventoy_android_block_io *io;
+    const ventoy_android_exfat_layout *layout;
+} format_reader;
+
+/* Compare the complete freshly formatted metadata, including both boot
+ * checksums, FAT chains, bitmap, upcase contents and directory padding.
+ * This deliberately requires the exact empty-volume representation. */
+static int verify_metadata_sector(void *context, uint64_t relative,
+                                  const uint8_t *expected) {
+    const format_reader *reader = context;
+    if (relative >= reader->layout->partition_sectors) return -ERANGE;
+    if (reader->io->cancelled &&
+        reader->io->cancelled(reader->io->context)) return -ECANCELED;
+    uint8_t actual[512];
+    int rc = ventoy_android_read(reader->io,
+        reader->layout->partition_start + relative, 1, actual);
+    if (rc) return rc;
+    return memcmp(actual, expected, sizeof actual) ? -EIO : 0;
+}
+
+int ventoy_android_verify_exfat(
+    const ventoy_android_block_io *io,
+    const ventoy_android_partition_plan *plan,
+    const ventoy_android_format_options *options) {
+    ventoy_android_exfat_layout layout;
+    int rc = ventoy_android_plan_exfat(io, plan, options, &layout);
+    if (rc) return rc;
+    if (!io->read) return -ENOSYS;
+    if (io->cancelled && io->cancelled(io->context)) return -ECANCELED;
+    if (!ventoy_android_exfat_upcase_data()) return -EIO;
+    rc = check_existing_layout(io, plan);
+    if (rc) return rc;
+    format_reader reader = { .io = io, .layout = &layout };
+    rc = emit_metadata(&layout, options, verify_metadata_sector, &reader);
+    if (rc) return rc;
+    if (io->cancelled && io->cancelled(io->context)) return -ECANCELED;
+    return 0;
+}
