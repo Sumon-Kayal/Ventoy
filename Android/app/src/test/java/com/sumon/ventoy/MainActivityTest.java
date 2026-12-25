@@ -252,4 +252,101 @@ public class MainActivityTest {
                     null,false,new VentoyDeviceController.NativeApproval(null,null,null,"1.0.100")));
         }finally{lifecycle.pause().stop().destroy();}
     }
+
+    @Test public void typedFailureMappingUsesControllerReasonAndPreservesWarnings(){
+        var lifecycle=Robolectric.buildActivity(PreviewActivity.class).setup();
+        try{
+            MainActivity a=lifecycle.get();
+            for(var reason:VentoyDeviceController.NativeFailureReason.values()){
+                String expected;
+                switch(reason){
+                    case CONFIRMATION_REJECTED:expected=a.getString(R.string.native_operation_preview_only);break;
+                    case CONFIRMATION_EXPIRED:expected=a.getString(R.string.native_plan_expired);break;
+                    case CANCELLED:expected=a.getString(R.string.native_plan_cancelled);break;
+                    case DISCONNECTED:expected=a.getString(R.string.native_plan_disconnected);break;
+                    case PERMISSION_LOST:expected=a.getString(R.string.usb_permission_lost);break;
+                    case ASSET_AUTHENTICATION:expected=a.getString(R.string.install_assets_unavailable,"detail");break;
+                    case PRODUCTION_DISABLED:expected=a.getString(R.string.native_production_disabled);break;
+                    default:expected=a.getString(R.string.native_operation_failed,"detail");break;
+                }
+                assertEquals(reason.name(),reason==VentoyDeviceController.NativeFailureReason.PARTIAL_FAILURE?
+                        a.getString(R.string.native_operation_partial_failure,expected):expected,
+                        a.typedNativeFailureMessage(reason,"detail",false,false,false));
+                assertEquals(a.getString(R.string.native_operation_partial_failure,expected),
+                        a.typedNativeFailureMessage(reason,"detail",true,false,false));
+            }
+            assertEquals(a.getString(R.string.native_plan_reviewed),a.typedNativeFailureMessage(
+                    VentoyDeviceController.NativeFailureReason.CONFIRMATION_REJECTED,"detail",false,true,false));
+            assertEquals(a.getString(R.string.native_plan_cancelled),a.typedNativeFailureMessage(
+                    VentoyDeviceController.NativeFailureReason.CONFIRMATION_REJECTED,"detail",false,false,true));
+            assertEquals(a.getString(R.string.native_plan_expired),a.typedNativeFailureMessage(
+                    VentoyDeviceController.NativeFailureReason.CONFIRMATION_EXPIRED,"detail",false,true,true));
+        }finally{lifecycle.pause().stop().destroy();}
+    }
+
+    @Test public void stoppingActivePreviewCancelsControllerAndDismissesConfirmation(){
+        var lifecycle=Robolectric.buildActivity(PreviewActivity.class).setup();
+        try{
+            MainActivity a=lifecycle.get();
+            VentoyDeviceController c=org.robolectric.util.ReflectionHelpers.getField(a,"controller");
+            set(a,"nativeOperation",true);
+            set(a,"inspecting",true);
+            org.robolectric.util.ReflectionHelpers.setField(c,"installing",true);
+            var approval=new VentoyDeviceController.NativeApproval(null,null,null,"1.0.100");
+            org.robolectric.util.ReflectionHelpers.setField(c,"pendingNative",approval);
+            android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(a)
+                    .setTitle(R.string.native_plan_title).setMessage(R.string.native_plan_read_only).create();
+            dialog.show();set(a,"nativeConfirmation",dialog);
+            lifecycle.pause().stop();
+            assertFalse(dialog.isShowing());
+            assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getField(a,"activityStarted"));
+            assertEquals(Boolean.TRUE,org.robolectric.util.ReflectionHelpers.getField(c,"cancelInstall"));
+            java.util.concurrent.CountDownLatch decision=org.robolectric.util.ReflectionHelpers.getField(approval,"decision");
+            assertEquals(0L,decision.getCount());
+            assertFalse(c.approveNative(approval,true));
+            assertEnabled(a,R.string.native_install_preflight,false);
+            assertEnabled(a,R.string.native_update_preflight,false);
+            assertEnabled(a,R.string.install_unavailable,false);
+            assertEnabled(a,R.string.update_unavailable,false);
+        }finally{lifecycle.destroy();}
+    }
+
+    @Test public void destructionInvalidatesGenerationAndClosesPendingOperation(){
+        var lifecycle=Robolectric.buildActivity(PreviewActivity.class).setup();
+        MainActivity a=lifecycle.get();
+        VentoyDeviceController c=org.robolectric.util.ReflectionHelpers.getField(a,"controller");
+        set(a,"nativeOperation",true);set(a,"inspecting",true);set(a,"nativeGeneration",7L);
+        org.robolectric.util.ReflectionHelpers.setField(c,"installing",true);
+        var approval=new VentoyDeviceController.NativeApproval(null,null,null,"1.0.100");
+        org.robolectric.util.ReflectionHelpers.setField(c,"pendingNative",approval);
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(a)
+                .setTitle(R.string.native_plan_title).create();
+        dialog.show();set(a,"nativeConfirmation",dialog);
+        lifecycle.pause().stop().destroy();
+        assertFalse(dialog.isShowing());
+        assertEquals(Long.valueOf(8L),org.robolectric.util.ReflectionHelpers.<Long>getField(a,"nativeGeneration"));
+        assertEquals(Boolean.TRUE,org.robolectric.util.ReflectionHelpers.getField(c,"closed"));
+        assertFalse(c.approveNative(approval,true));
+        java.util.concurrent.ExecutorService worker=org.robolectric.util.ReflectionHelpers.getField(c,"worker");
+        assertTrue(worker.isShutdown());
+    }
+
+    public static class UnavailableAssetsActivity extends PreviewActivity {
+        @Override void checkNativeAssets(java.util.function.Consumer<Boolean> result){result.accept(false);}
+    }
+
+    @Test public void unavailableAssetsKeepPreviewOnlyFallback(){
+        var lifecycle=Robolectric.buildActivity(UnavailableAssetsActivity.class).setup();
+        try{
+            MainActivity a=lifecycle.get();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            android.widget.TextView label=org.robolectric.util.ReflectionHelpers.getField(a,"nativeAssetStatus");
+            assertEquals(a.getString(R.string.native_assets_unavailable),label.getText().toString());
+            assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getField(a,"nativeAssetsReady"));
+            assertEnabled(a,R.string.native_install_preflight,false);
+            assertEnabled(a,R.string.native_update_preflight,false);
+            assertEnabled(a,R.string.install_unavailable,false);
+            assertEnabled(a,R.string.update_unavailable,false);
+        }finally{lifecycle.pause().stop().destroy();}
+    }
 }
