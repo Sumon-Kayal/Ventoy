@@ -18,7 +18,7 @@ int ventoy_android_validate_boot_assets(
     uint64_t count = assets->core_image_size / 512;
     uint64_t minimum = plan->layout.style == VENTOY_ANDROID_GPT ? 34 : 1;
     /* Conservatively protect the entire final eight sectors before data. */
-    const uint64_t limit = 2040;
+    const uint64_t limit = VENTOY_ANDROID_BOOT_UPDATE_END_EXCLUSIVE;
     if (start < minimum || start >= limit || count > limit - start ||
         start >= plan->layout.data_start ||
         count > plan->layout.data_start - start) return -ERANGE;
@@ -87,7 +87,8 @@ static int install_bootloader(
     const uint8_t *data = assets->core_image;
     /* Updates must never overwrite upstream's reserved sectors 2040–2047. */
     if (identity && identity->policy == VENTOY_ANDROID_BOOT_UUID_PRESERVE &&
-        remaining > 2040 - lba) remaining = 2040 - lba;
+        remaining > VENTOY_ANDROID_BOOT_UPDATE_END_EXCLUSIVE - lba)
+        remaining = VENTOY_ANDROID_BOOT_UPDATE_END_EXCLUSIVE - lba;
     while (remaining) {
         uint32_t count = remaining > 32 ? 32 : (uint32_t)remaining;
         rc = write_verified(io, lba, count, data);

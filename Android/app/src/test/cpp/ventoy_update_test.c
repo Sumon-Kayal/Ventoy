@@ -13,7 +13,8 @@ static ventoy_android_update_plan plan;
 static ventoy_android_update_result result;
 static unsigned reads,writes,flushes,fail_read,fail_write,fail_flush,stages;
 static int cancel_stage;
-static bool stop,guard,identity_guard;
+static bool stop,guard,identity_guard,repair_expected;
+static unsigned repairs;
 static uint64_t allowed_start,allowed_end;
 static ventoy_android_update_stage stage;
 static int rd(void *ctx,uint64_t lba,uint32_t count,void *buf) {
@@ -29,10 +30,28 @@ static int wr(void *ctx,uint64_t lba,uint32_t count,const void *buf) {
             assert(lba>=start && lba+count<=start+65536);
         else {
             assert(stage==VENTOY_ANDROID_UPDATE_BOOTLOADER);
-            assert((lba==0 && count==1) || (lba>=allowed_start && lba+count<=allowed_end));
-            if (!lba) {
-                assert(!memcmp((const uint8_t *)buf+440,disk[0]+440,72));
-                if(identity_guard) assert(!memcmp((const uint8_t *)buf+384,disk[0]+384,16));
+            const uint8_t *proposed=buf;
+            bool metadata=repair_expected && count==1 &&
+                partitions.layout.style==VENTOY_ANDROID_GPT &&
+                (lba==1 || lba==2 || lba==DISK_SECTORS-33 || lba==DISK_SECTORS-1);
+            if(metadata) {
+                bool header=lba==1 || lba==DISK_SECTORS-1;
+                for(unsigned i=0;i<512;++i)
+                    if(proposed[i]!=disk[lba][i]) {
+                        if(header) assert((i>=16 && i<20) || (i>=88 && i<92));
+                        else assert(i==183 && proposed[i]==(uint8_t)(disk[lba][i]|0x80));
+                    }
+                ++repairs;
+            } else {
+                assert((lba==0 && count==1) || (lba>=allowed_start && lba+count<=2040 && lba+count<=allowed_end));
+                if (!lba) {
+                    bool active=repair_expected && partitions.layout.style==VENTOY_ANDROID_MBR &&
+                        disk[0][446]!=0x80 && proposed[446]==0x80;
+                    for(unsigned i=440;i<512;++i)
+                        if(!active || i!=446) assert(proposed[i]==disk[0][i]);
+                    if(active) ++repairs;
+                    if(identity_guard) assert(!memcmp(proposed+384,disk[0]+384,16));
+                }
             }
         }
     }
@@ -100,7 +119,7 @@ static void progress(void *ctx,ventoy_android_update_stage s) {
     if ((int)s==cancel_stage) stop=true;
 }
 static void setup(ventoy_android_partition_style style) {
-    guard=stop=identity_guard=false;cancel_stage=-1;
+    guard=stop=identity_guard=repair_expected=false;cancel_stage=-1;repairs=0;
     allowed_start=34;allowed_end=67;
     reads=writes=flushes=fail_read=fail_write=fail_flush=stages=0;
     memset(disk,0,sizeof disk);
@@ -234,6 +253,69 @@ static void identity_success(ventoy_android_partition_style style) {
     assert(!ventoy_android_verify_update_with_identity(&ro,&identified,&bound));
     assert(writes==w && flushes==f);
 }
+/* Create an independently checksummed older layout requiring exactly one
+ * permitted metadata repair, with an existing data start later than 2048. */
+static uint32_t fixture_crc(const uint8_t *data,size_t size) {
+    uint32_t r=0xffffffffu;
+    while(size--) {
+        r^=*data++;
+        for(int i=0;i<8;++i) r=(r>>1)^((r&1)?0xedb88320u:0);
+    }
+    return r^0xffffffffu;
+}
+static void metadata_repair(ventoy_android_partition_style style) {
+    identity_setup(style);
+    uint64_t start=partitions.layout.data_start+8;
+    if(style==VENTOY_ANDROID_MBR) {
+        disk[0][446]=0;
+        put32(disk[0]+454,(uint32_t)start);
+        put32(disk[0]+458,(uint32_t)(partitions.layout.efi_start-start));
+    } else {
+        const uint64_t entries[]={2,DISK_SECTORS-33};
+        const uint64_t headers[]={1,DISK_SECTORS-1};
+        for(unsigned i=0;i<2;++i) {
+            uint8_t *e=disk[entries[i]],*h=disk[headers[i]];
+            put32(e+32,(uint32_t)start);
+            e[183]&=0x7f;
+            put32(h+88,fixture_crc(e,16384));
+            put32(h+16,0);
+            put32(h+16,fixture_crc(h,92));
+        }
+    }
+    memcpy(before,disk,sizeof disk);
+    assert(!ventoy_android_preflight_update_with_identity(&io,&identified,&bound));
+    assert(bound.update.partitions.layout.data_start==start);
+    assert(!ventoy_android_validate_existing_partition_plan(&io,&bound.update.partitions));
+    assert(ventoy_android_validate_partition_plan(&io,&bound.update.partitions)==-EINVAL);
+    assert(!writes && !flushes);
+    repair_expected=true;
+    assert(!identity_run(true));
+    assert(result.stage==VENTOY_ANDROID_UPDATE_COMPLETE && result.destructive_started);
+    assert(repairs==(style==VENTOY_ANDROID_GPT?4u:1u));
+    assert(!memcmp(disk[0]+384,before[0]+384,16));
+    if(style==VENTOY_ANDROID_MBR) assert(disk[0][446]==0x80);
+    else {
+        assert((disk[2][183]&0x80) && (disk[DISK_SECTORS-33][183]&0x80));
+        assert(!memcmp(disk[2],disk[DISK_SECTORS-33],16384));
+    }
+    for(uint64_t lba=0;lba<DISK_SECTORS;++lba) {
+        if(lba>=allowed_start && lba<2040) continue;
+        if(lba>=partitions.layout.efi_start && lba<partitions.layout.efi_start+65536)
+            continue;
+        for(unsigned i=0;i<512;++i) {
+            if(!lba && (i<384 || (i>=400 && i<440) ||
+                        (style==VENTOY_ANDROID_MBR && i==446))) continue;
+            if(style==VENTOY_ANDROID_GPT) {
+                if((lba==2 || lba==DISK_SECTORS-33) && i==183) continue;
+                if((lba==1 || lba==DISK_SECTORS-1) &&
+                   ((i>=16 && i<20) || (i>=88 && i<92))) continue;
+            }
+            assert(disk[lba][i]==before[lba][i]);
+        }
+    }
+    ventoy_android_block_io ro=io;ro.write=NULL;ro.flush=NULL;
+    assert(!ventoy_android_verify_update_with_identity(&ro,&identified,&bound));
+}
 static void identity_failures(void) {
     identity_setup(VENTOY_ANDROID_MBR);
     unsigned r=reads;
@@ -265,5 +347,7 @@ int main(void) {
     identity_success(VENTOY_ANDROID_MBR);
     identity_success(VENTOY_ANDROID_GPT);
     identity_failures();
+    metadata_repair(VENTOY_ANDROID_MBR);
+    metadata_repair(VENTOY_ANDROID_GPT);
     success(VENTOY_ANDROID_MBR);success(VENTOY_ANDROID_GPT);failures();return 0;
 }

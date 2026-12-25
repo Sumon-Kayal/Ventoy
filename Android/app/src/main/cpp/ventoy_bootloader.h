@@ -12,8 +12,8 @@ extern "C" {
 
 /* Upstream VentoyWorker.sh boot-region layout (512-byte logical sectors).
  * GPT patch offsets are absolute disk byte offsets, not core-relative.
- * These constants describe the target compatibility contract; the legacy
- * implementation must be migrated before enabling destructive operations.
+ * Full installation assets may extend to LBA 2048 exclusive.
+ * Updates preserve the eight reserved sectors immediately before data.
  */
 #define VENTOY_ANDROID_BOOT_SECTOR_BYTES 512u
 #define VENTOY_ANDROID_BOOT_UUID_OFFSET 384u
@@ -24,6 +24,7 @@ extern "C" {
 #define VENTOY_ANDROID_BOOT_MBR_CORE_START 1u
 #define VENTOY_ANDROID_BOOT_GPT_CORE_START 34u
 #define VENTOY_ANDROID_BOOT_CORE_END_EXCLUSIVE 2048u
+#define VENTOY_ANDROID_BOOT_UPDATE_END_EXCLUSIVE 2040u
 #define VENTOY_ANDROID_BOOT_MBR_CORE_SECTORS 2047u
 #define VENTOY_ANDROID_BOOT_GPT_CORE_SECTORS 2014u
 #define VENTOY_ANDROID_BOOT_GPT_MBR_PATCH_OFFSET 92u
@@ -51,7 +52,7 @@ typedef struct {
      * The MBR template is exactly one 512-byte sector.
      * core_image contains the scheme-specific, prepared boot-region image.
      * Reference-image UUID bytes are not a reusable installation identity.
-     * The existing API retains its legacy extent limit until migration.
+     * The legacy API retains the conservative update extent limit.
      */
     const uint8_t *mbr_template;
     size_t mbr_template_size;
@@ -100,7 +101,7 @@ int ventoy_android_install_bootloader(
  * Require the GPT bootstrap and core patch bytes at the offsets above.
  * Validate the supplied identity policy and reject an all-zero new UUID.
  * Installation uses the supplied UUID; update reads and preserves the
- * existing UUID before publishing bootstrap code. Verification must compare
+ * existing UUID and LBAs 2040..2047 before publishing bootstrap code. Verification must compare
  * against the effective per-device bootstrap, not the raw release template.
  * These identity-aware entry points are implemented in ventoy_bootloader.c.
  * Callers must supply a validated identity policy.

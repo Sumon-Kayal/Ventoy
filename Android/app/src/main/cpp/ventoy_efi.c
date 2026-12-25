@@ -101,7 +101,7 @@ int ventoy_android_validate_efi_assets(
     const ventoy_android_block_io *io,
     const ventoy_android_partition_plan *plan,
     const ventoy_android_efi_assets *assets) {
-    int rc=ventoy_android_validate_partition_plan(io,plan);
+    int rc=ventoy_android_validate_existing_partition_plan(io,plan);
     if (rc) return rc;
     if (!assets || !assets->image ||
         assets->image_size!=VENTOY_ANDROID_EFI_IMAGE_BYTES ||
@@ -139,7 +139,7 @@ int ventoy_android_validate_efi_assets(
     return rc;
 }
 
-/* Require the complete canonical on-disk layout to match before writing. */
+/* Require the complete supported on-disk layout to match before writing. */
 static int check_existing_layout(const ventoy_android_block_io *io,
                                  const ventoy_android_partition_plan *plan) {
     ventoy_android_disk_layout actual;
@@ -162,7 +162,7 @@ int ventoy_android_install_efi(
     const ventoy_android_efi_assets *assets,
     bool explicitly_authorized) {
     if (!explicitly_authorized) return -EPERM;
-    int rc = ventoy_android_validate_partition_plan(io, plan);
+    int rc = ventoy_android_validate_existing_partition_plan(io, plan);
     if (rc) return rc;
     if (!io->read || !io->write || !io->flush) return -ENOSYS;
     rc = ventoy_android_validate_efi_assets(io, plan, assets);
@@ -205,7 +205,7 @@ int ventoy_android_verify_efi(
     const ventoy_android_block_io *io,
     const ventoy_android_partition_plan *plan,
     const ventoy_android_efi_assets *assets) {
-    int rc = ventoy_android_validate_partition_plan(io, plan);
+    int rc = ventoy_android_validate_existing_partition_plan(io, plan);
     if (rc) return rc;
     if (!io->read) return -ENOSYS;
     rc = ventoy_android_validate_efi_assets(io, plan, assets);

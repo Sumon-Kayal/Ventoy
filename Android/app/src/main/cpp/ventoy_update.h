@@ -69,8 +69,9 @@ typedef struct {
     bool destructive_started;
 } ventoy_android_update_result;
 
-/* Read-only detection and preflight. Require a recognized canonical
- * Ventoy layout, known installed version and Secure Boot configuration,
+/* Read-only detection and preflight. Require a recognized existing
+ * Ventoy layout (including supported later data starts), known installed
+ * version and Secure Boot configuration,
  * valid target assets and matching embedded target version. Reject
  * unsupported geometry or missing required callbacks. Preserve existing
  * partition geometry and type; never create or format partitions.
@@ -84,9 +85,11 @@ int ventoy_android_preflight_update(
 /* Caller must confirm device identity, capacity, update consent and
  * exclusive access. Reject absent authorization before device I/O.
  * Recompute preflight and reject stale plans. Preserve the data partition,
- * partition tables, disk signature and reserved tail; writes are limited
- * to the existing EFI extent, validated core extent and MBR bootstrap
- * bytes (sector zero read-modify-write). No filesystem formatting.
+ * partition geometry, type, disk signature and reserved tail. Writes are
+ * limited to the existing EFI extent, validated core extent below LBA 2040,
+ * and MBR bootstrap bytes. The only partition metadata repairs permitted
+ * are MBR byte 446 set to 0x80 or GPT VTOYEFI attribute bit 63 set with
+ * matching entry-array and header CRCs in both GPT copies. No formatting.
  * Stop on first failure/cancellation; no retry or rollback. Failure may
  * leave Ventoy unbootable even if user data is untouched. Progress and
  * result may be NULL. Return zero or negative errno. */
@@ -109,11 +112,12 @@ int ventoy_android_verify_update(
     const ventoy_android_update_options *options,
     const ventoy_android_update_plan *plan);
 
-/* Identity-aware migration API; implementations and JNI bindings follow.
+/* Identity-aware update API.
  * Read-only preflight validates the preserve policy, captures the existing
  * UUID, checks the target assets with the corrected bootloader validator,
- * and clears the entire output plan on failure. Core starts exactly at
+ * and clears the entire output plan on failure. Core assets start exactly at
  * LBA 1 (MBR) or 34 (GPT), with exclusive upper bound LBA 2048.
+ * The effective update write extent ends at LBA 2040 exclusive.
  * GPT patch bytes must match the upstream compatibility contract.
  */
 int ventoy_android_preflight_update_with_identity(
@@ -125,10 +129,12 @@ int ventoy_android_preflight_update_with_identity(
  * throughout. Recompute preflight and compare UUID and all legacy plan
  * fields before mutation. Recheck the approved UUID before bootloader
  * publication; never inject a reference-image UUID or a new UUID.
- * Guard writes to the existing EFI extent, validated core extent, and
- * MBR bootstrap only; preserve UUID bytes 384..399 and bytes 440..511.
- * No partition changes, data filesystem writes or formatting. Preserve
- * reserved tail. Stop on first error/cancellation, without rollback.
+ * Guard writes to the existing EFI extent, effective core extent below
+ * LBA 2040 and MBR bootstrap; preserve UUID bytes 384..399 and bytes
+ * 440..511 except the documented MBR active flag repair. GPT metadata
+ * repairs are restricted as described above. No partition geometry
+ * changes, data filesystem writes or formatting. Preserve reserved tail.
+ * Stop on first error/cancellation, without rollback.
  * Existing progress and partial-failure reporting semantics apply.
  */
 int ventoy_android_update_with_identity(
@@ -142,7 +148,7 @@ int ventoy_android_update_with_identity(
 
 /* Read-only verification uses the effective bootstrap: target template
  * bytes 0..439 with the approved existing UUID substituted at 384..399.
- * Verify the entire supplied core extent, EFI image, target version,
+ * Verify the effective core extent below LBA 2040, EFI image, target version,
  * Secure Boot marker and unchanged partition geometry/type. No write
  * or flush callbacks required. Historical metadata and user-data byte
  * equality are not independently attested by this verifier.

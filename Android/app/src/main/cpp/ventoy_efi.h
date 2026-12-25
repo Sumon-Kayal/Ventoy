@@ -36,7 +36,8 @@ typedef struct {
     ventoy_android_efi_secure_boot secure_boot;
 } ventoy_android_efi_assets;
 
-/* Validate the canonical 512-byte-sector partition plan, exact image size,
+/* Validate a supported existing or canonical 512-byte-sector partition plan,
+ * exact image size,
  * SHA-256 integrity and supported EFI image structure/configuration.
  * No device writes. Return zero on success or negative errno on failure.
  * Reject null inputs, invalid geometry, malformed images and unknown modes. */
