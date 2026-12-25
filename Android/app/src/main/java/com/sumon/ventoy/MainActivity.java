@@ -356,7 +356,7 @@ public class MainActivity extends Activity {
         NativeVentoyBridge.PartitionStyle style=NativeVentoyBridge.PartitionStyle.valueOf(scheme.name());
         boolean gpt=style==NativeVentoyBridge.PartitionStyle.GPT;
         return new NativeVentoyBridge.InstallationConfiguration(style,
-                Math.multiplyExact(reserve,2048L),false,secure,0,
+                Math.multiplyExact(reserve,2048L),!gpt,secure,0,
                 new java.security.SecureRandom().nextInt() & 0xffffffffL,"Ventoy",
                 gpt?java.util.UUID.randomUUID():null,
                 gpt?java.util.UUID.randomUUID():null,
