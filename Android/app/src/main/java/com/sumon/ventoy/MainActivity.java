@@ -57,7 +57,7 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        controller = new VentoyDeviceController(this);
+        controller = createDeviceController();
         if (getPreferences(MODE_PRIVATE).getBoolean("installation_pending", false)) {
             new AlertDialog.Builder(this)
                     .setTitle(R.string.install_progress_title)
@@ -171,15 +171,14 @@ public class MainActivity extends Activity {
                 .setMessage(getString(R.string.about_message, "0.1.0-dev"))
                 .setPositiveButton(android.R.string.ok, null).show());
         setContentView(scroll);
-        new Thread(() -> {
-            boolean available=controller.nativeAssetsAvailable();
+        checkNativeAssets(available -> {
             nativeHandler.post(() -> {
                 if(destroyed) return;
                 nativeAssetsReady=available;
                 nativeAssetStatus.setText(available?getString(R.string.native_assets_ready):getString(R.string.native_assets_unavailable));
                 updatePreviewControls();
             });
-        },"ventoy-asset-check").start();
+        });
     }
 
     @Override protected void onStart() {
@@ -333,12 +332,86 @@ public class MainActivity extends Activity {
         refreshDevices();
     }
 
+    // Instance-scoped seams: production still uses the real controller and never authorizes writes.
+    VentoyDeviceController createDeviceController(){
+        return new VentoyDeviceController(this);
+    }
+
+    void checkNativeAssets(java.util.function.Consumer<Boolean> result){
+        new Thread(() -> {
+            boolean available=false;
+            try {available=controller.nativeAssetsAvailable();}
+            catch(RuntimeException ignored){ /* Fail closed. */ }
+            result.accept(available);
+        },"ventoy-asset-check").start();
+    }
+
+    long nativeNowMillis(){return android.os.SystemClock.elapsedRealtime();}
+
+    static NativeVentoyBridge.InstallationConfiguration nativeConfiguration(
+            VentoyDiskLayout.Scheme scheme,long reserve,boolean secure){
+        java.util.Objects.requireNonNull(scheme);
+        NativeVentoyBridge.PartitionStyle style=NativeVentoyBridge.PartitionStyle.valueOf(scheme.name());
+        boolean gpt=style==NativeVentoyBridge.PartitionStyle.GPT;
+        return new NativeVentoyBridge.InstallationConfiguration(style,
+                Math.multiplyExact(reserve,2048L),false,secure,0,
+                new java.security.SecureRandom().nextInt() & 0xffffffffL,"Ventoy",
+                gpt?java.util.UUID.randomUUID():null,
+                gpt?java.util.UUID.randomUUID():null,
+                gpt?java.util.UUID.randomUUID():null);
+    }
+
+    String formatNativePlan(UsbDevice device,long bytes,
+            NativeVentoyBridge.InstallationConfiguration requested,boolean secure,
+            VentoyDeviceController.NativeApproval approval){
+        NativeVentoyBridge.InstallationPlan i=approval.installation;
+        NativeVentoyBridge.UpdatePlan u=approval.update;
+        if((i==null)==(u==null)) throw new IllegalArgumentException("Invalid native plan");
+                byte[] uuid=i!=null?i.diskUuid():u.diskUuid();
+                StringBuilder identity=new StringBuilder();
+                for(byte value:uuid) identity.append(String.format(Locale.ROOT,"%02x",value&255));
+                return getString(R.string.native_plan_details,
+                        getString(R.string.native_plan_device,label(device)),
+                        getString(R.string.capacity_value,Formatter.formatFileSize(MainActivity.this,bytes)),
+                        getString(R.string.native_plan_uuid,identity.toString()),
+                        getString(R.string.partition_value,getString(
+                                (i!=null?requested.style:u.installed.partitionStyle)==NativeVentoyBridge.PartitionStyle.MBR
+                                        ?R.string.partition_mbr:R.string.partition_gpt)),
+                        getString(R.string.native_plan_data,i!=null?i.dataStart:u.installed.dataStart,
+                                i!=null?i.dataSectors:u.installed.dataSectors),
+                        getString(R.string.native_plan_efi,i!=null?i.efiStart:u.installed.efiStart,
+                                i!=null?i.efiSectors:u.installed.efiSectors),
+                        getString(R.string.native_plan_reserved,i!=null?i.reservedTailSectors:u.installed.reservedTailSectors),
+                        getString(R.string.native_ventoy_version,u!=null?u.installed.version:
+                                getString(R.string.native_plan_installed_not_applicable)),
+                        getString(R.string.native_plan_target_version,approval.targetVersion),
+                        getString(R.string.native_plan_target_secure_boot,getString(secure?
+                                R.string.native_secure_boot_enabled:R.string.native_secure_boot_disabled)),
+                        getString(i!=null?R.string.native_plan_install_warning:R.string.native_plan_update_warning),
+                        getString(R.string.native_plan_read_only));
+
+    }
+
+    enum NativeOutcome {FAILED, REVIEWED, CANCELLED, DISCONNECTED, EXPIRED, PARTIAL_FAILURE}
+
+    String nativeOutcomeMessage(NativeOutcome outcome,String detail){
+        switch(outcome){
+            case REVIEWED:return getString(R.string.native_plan_reviewed);
+            case CANCELLED:return getString(R.string.native_plan_cancelled);
+            case DISCONNECTED:return getString(R.string.native_plan_disconnected);
+            case EXPIRED:return getString(R.string.native_plan_expired);
+            case PARTIAL_FAILURE:return getString(R.string.native_operation_partial_failure,
+                    getString(R.string.native_operation_failed,detail));
+            default:return getString(R.string.native_operation_failed,detail);
+        }
+    }
+
     private boolean nativeReady(){
         return !destroyed && !inspecting && !topologyChanged && nativeAssetsReady &&
                 selected!=null && inspectedCapacity>0;
     }
 
-    private void chooseNativeSecureBoot(UsbDevice device,long bytes,
+    void chooseNativeSecureBoot(UsbDevice device,long bytes,
             VentoyDiskLayout.Scheme scheme,long reserve){
         new AlertDialog.Builder(this).setTitle(getString(R.string.native_target_secure_boot))
                 .setItems(new String[]{getString(R.string.native_secure_boot_enable_option),getString(R.string.native_secure_boot_disable_option)},(dialog,which)->{
@@ -347,18 +420,12 @@ public class MainActivity extends Activity {
                 }).setNegativeButton(android.R.string.cancel,null).show();
     }
 
-    private void startNativePreview(UsbDevice device,long bytes,
+    void startNativePreview(UsbDevice device,long bytes,
             VentoyDiskLayout.Scheme scheme,long reserve,boolean secure){
+        if(!nativeReady() || !device.equals(selected) || bytes!=inspectedCapacity) return;
         NativeVentoyBridge.InstallationConfiguration config=null;
         try {
-            if(scheme!=null){
-                NativeVentoyBridge.PartitionStyle style=scheme.name().equals("GPT")?
-                        NativeVentoyBridge.PartitionStyle.GPT:NativeVentoyBridge.PartitionStyle.MBR;
-                config=new NativeVentoyBridge.InstallationConfiguration(style,
-                        Math.multiplyExact(reserve,2048L),false,secure,0,
-                        new java.security.SecureRandom().nextInt() & 0xffffffffL,"Ventoy",
-                        java.util.UUID.randomUUID(),java.util.UUID.randomUUID(),java.util.UUID.randomUUID());
-            }
+            if(scheme!=null) config=nativeConfiguration(scheme,reserve,secure);
         } catch(RuntimeException e){status.setText(getString(R.string.native_invalid_configuration,e.getMessage()));return;}
         nativeOperation=true;inspecting=true;
         updatePreviewControls();refresh.setEnabled(false);inspectButton.setEnabled(false);
@@ -381,28 +448,7 @@ public class MainActivity extends Activity {
                 if(bytes%512!=0 || sectors!=bytes/512){
                     controller.approveNative(approval,false);return;
                 }
-                byte[] uuid=i!=null?i.diskUuid():u.diskUuid();
-                StringBuilder identity=new StringBuilder();
-                for(byte value:uuid) identity.append(String.format(Locale.ROOT,"%02x",value&255));
-                String message=getString(R.string.native_plan_details,
-                        getString(R.string.native_plan_device,label(device)),
-                        getString(R.string.capacity_value,Formatter.formatFileSize(MainActivity.this,bytes)),
-                        getString(R.string.native_plan_uuid,identity.toString()),
-                        getString(R.string.partition_value,getString(
-                                (i!=null?requested.style:u.installed.partitionStyle)==NativeVentoyBridge.PartitionStyle.MBR
-                                        ?R.string.partition_mbr:R.string.partition_gpt)),
-                        getString(R.string.native_plan_data,i!=null?i.dataStart:u.installed.dataStart,
-                                i!=null?i.dataSectors:u.installed.dataSectors),
-                        getString(R.string.native_plan_efi,i!=null?i.efiStart:u.installed.efiStart,
-                                i!=null?i.efiSectors:u.installed.efiSectors),
-                        getString(R.string.native_plan_reserved,i!=null?i.reservedTailSectors:u.installed.reservedTailSectors),
-                        getString(R.string.native_ventoy_version,u!=null?u.installed.version:
-                                getString(R.string.native_plan_installed_not_applicable)),
-                        getString(R.string.native_plan_target_version,approval.targetVersion),
-                        getString(R.string.native_plan_target_secure_boot,getString(secure?
-                                R.string.native_secure_boot_enabled:R.string.native_secure_boot_disabled)),
-                        getString(i!=null?R.string.native_plan_install_warning:R.string.native_plan_update_warning),
-                        getString(R.string.native_plan_read_only));
+                String message=formatNativePlan(device,bytes,requested,secure,approval);
                 nativeConfirmation=new AlertDialog.Builder(MainActivity.this)
                         .setTitle(getString(R.string.native_plan_title)).setMessage(message)
                         .setPositiveButton(getString(R.string.native_plan_review_complete),(d,w)->{
@@ -411,20 +457,20 @@ public class MainActivity extends Activity {
                         .setOnCancelListener(d->{cancelled=true;controller.approveNative(approval,false);}).create();
                 nativeConfirmation.show();
                 planShown=true;
-                shownAt=android.os.SystemClock.elapsedRealtime();
+                shownAt=nativeNowMillis();
             }
             public void onProgress(String stage){
                 if(!destroyed && liveInstallation!=null) liveInstallation.stage(stage);
             }
             public void onSuccess(){finish(false,getString(R.string.native_operation_unexpected_success));}
             public void onFailure(String message,boolean changed){
-                if(!changed && topologyChanged) message=getString(R.string.native_plan_disconnected);
-                else if(!changed && reviewed) message=getString(R.string.native_plan_reviewed);
-                else if(!changed && cancelled) message=getString(R.string.native_plan_cancelled);
-                else if(!changed && planShown && android.os.SystemClock.elapsedRealtime()-shownAt>=60000)
-                    message=getString(R.string.native_plan_expired);
-                else message=getString(R.string.native_operation_failed,message);
-                finish(changed,message);
+                NativeOutcome outcome=changed?NativeOutcome.PARTIAL_FAILURE:
+                        topologyChanged?NativeOutcome.DISCONNECTED:
+                        reviewed?NativeOutcome.REVIEWED:
+                        cancelled?NativeOutcome.CANCELLED:
+                        planShown && nativeNowMillis()-shownAt>=60000?NativeOutcome.EXPIRED:
+                        NativeOutcome.FAILED;
+                finish(false,nativeOutcomeMessage(outcome,message));
             }
             private void finish(boolean changed,String message){
                 if(destroyed) return;
