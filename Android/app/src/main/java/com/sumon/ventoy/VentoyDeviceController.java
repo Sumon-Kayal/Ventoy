@@ -92,7 +92,9 @@ public final class VentoyDeviceController implements AutoCloseable {
                              UsbMassStorageTransport transport = openAvailableTransport(selected, false)) {
                             ScsiBlockDevice disk = new ScsiBlockDevice(transport);
                             result = VentoyDeviceInspector.inspect(disk);
-                            if (result.status == VentoyDeviceInspector.Status.POSSIBLE_VENTOY) {
+                            if (result.status == VentoyDeviceInspector.Status.POSSIBLE_VENTOY && disk.getBlockSize() != 512) {
+                                nativeWarning = "Native Ventoy identification requires 512-byte logical sectors; heuristic detection only";
+                            } else if (result.status == VentoyDeviceInspector.Status.POSSIBLE_VENTOY) {
                                 try {
                                     nativeInfo = NativeVentoyBridge.inspect(disk);
                                 } catch (java.io.IOException failure) {
