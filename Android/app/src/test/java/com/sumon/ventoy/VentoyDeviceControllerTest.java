@@ -195,4 +195,114 @@ public class VentoyDeviceControllerTest {
             }
         }
     }
+
+    private static VentoyDeviceController.NativeApproval token() throws Exception {
+        java.lang.reflect.Constructor<VentoyDeviceController.NativeApproval> ctor=
+                VentoyDeviceController.NativeApproval.class.getDeclaredConstructor(
+                    android.hardware.usb.UsbDevice.class,
+                    NativeVentoyBridge.InstallationPlan.class,
+                    NativeVentoyBridge.UpdatePlan.class,String.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(null,null,null,"1.0.100");
+    }
+    private static java.util.concurrent.CountDownLatch decision(
+            VentoyDeviceController.NativeApproval token) {
+        return org.robolectric.util.ReflectionHelpers.getField(token,"decision");
+    }
+    private static class NativeRecorder implements VentoyDeviceController.NativeCallback {
+        final java.util.List<String> errors=new java.util.ArrayList<>();
+        final java.util.List<Boolean> destructive=new java.util.ArrayList<>();
+        public void onPlan(VentoyDeviceController.NativeApproval approval){fail("Unexpected plan");}
+        public void onProgress(String stage){fail("Unexpected progress");}
+        public void onSuccess(){fail("Unexpected write success");}
+        public void onFailure(String message,boolean changed){
+            assertSame(android.os.Looper.getMainLooper(),android.os.Looper.myLooper());
+            errors.add(message);destructive.add(changed);
+        }
+    }
+    @Test public void nativeGateAndSingleUseApproval() throws Exception {
+        try(VentoyDeviceController c=new VentoyDeviceController(RuntimeEnvironment.getApplication())){
+            assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getStaticField(
+                    VentoyDeviceController.class,"NATIVE_PRODUCTION_ENABLED"));
+            VentoyDeviceController.NativeApproval current=token(),stale=token();
+            org.robolectric.util.ReflectionHelpers.setField(c,"pendingNative",current);
+            assertFalse(c.approveNative(stale,true));
+            assertEquals(1L,decision(current).getCount());
+            assertFalse(c.approveNative(current,true));
+            assertEquals(0L,decision(current).getCount());
+            assertFalse(c.approveNative(current,true));
+            assertNull(org.robolectric.util.ReflectionHelpers.getField(c,"pendingNative"));
+        }
+    }
+    @Test public void pendingApprovalCancellationAndShutdown() throws Exception {
+        VentoyDeviceController c=new VentoyDeviceController(RuntimeEnvironment.getApplication());
+        try {
+            VentoyDeviceController.NativeApproval a=token();
+            org.robolectric.util.ReflectionHelpers.setField(c,"pendingNative",a);
+            org.robolectric.util.ReflectionHelpers.setField(c,"installing",true);
+            org.robolectric.util.ReflectionHelpers.setField(c,"busy",true);
+            c.cancelInstallation();
+            assertEquals(0L,decision(a).getCount());
+            assertEquals(Boolean.TRUE,org.robolectric.util.ReflectionHelpers.getField(c,"busy"));
+            assertFalse(c.approveNative(a,true));
+            VentoyDeviceController.NativeApproval b=token();
+            org.robolectric.util.ReflectionHelpers.setField(c,"pendingNative",b);
+            c.close();
+            assertEquals(0L,decision(b).getCount());
+            java.util.concurrent.ExecutorService worker=
+                    org.robolectric.util.ReflectionHelpers.getField(c,"worker");
+            assertTrue(worker.isShutdown());
+            assertFalse(c.approveNative(b,true));
+        } finally {c.close();}
+    }
+    @Test public void nativeUnavailableDeviceAndBusyRejection() {
+        try(VentoyDeviceController c=new VentoyDeviceController(RuntimeEnvironment.getApplication())){
+            NativeRecorder recorder=new NativeRecorder();
+            c.prepareNativeUpdate(null,false,recorder);
+            assertEquals(1,recorder.errors.size());
+            assertEquals(Boolean.FALSE,recorder.destructive.get(0));
+            assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getField(c,"busy"));
+            org.robolectric.util.ReflectionHelpers.setField(c,"busy",true);
+            c.prepareNativeUpdate(null,false,recorder);
+            assertEquals(2,recorder.errors.size());
+            assertEquals(Boolean.TRUE,org.robolectric.util.ReflectionHelpers.getField(c,"busy"));
+            c.close();
+            c.prepareNativeUpdate(null,false,recorder);
+            assertEquals(3,recorder.errors.size());
+            for(boolean changed:recorder.destructive) assertFalse(changed);
+        }
+    }
+    @Test public void previewAssetFailureReleasesWorkerState() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.VENTOY_MANIFEST_SHA256.isEmpty());
+        android.app.Application app=RuntimeEnvironment.getApplication();
+        android.hardware.usb.UsbDevice device=org.robolectric.util.ReflectionHelpers.newInstance(
+                android.hardware.usb.UsbDevice.class);
+        org.robolectric.util.ReflectionHelpers.setField(device,"mName","/dev/bus/usb/001/005");
+        org.robolectric.util.ReflectionHelpers.setField(device,"mConfigurations",
+                new android.hardware.usb.UsbConfiguration[0]);
+        android.hardware.usb.UsbManager manager=app.getSystemService(android.hardware.usb.UsbManager.class);
+        org.robolectric.Shadows.shadowOf(manager).addOrUpdateUsbDevice(device,true);
+        try(VentoyDeviceController c=new VentoyDeviceController(app)){
+            assertFalse(c.nativeAssetsAvailable());
+            NativeRecorder recorder=new NativeRecorder();
+            for(int i=0;i<2;i++){
+                c.prepareNativeUpdate(device,false,recorder);
+                java.util.concurrent.Future<?> task=org.robolectric.util.ReflectionHelpers.getField(c,"inspection");
+                assertNotNull(task);
+                task.get(5,java.util.concurrent.TimeUnit.SECONDS);
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertEquals(i+1,recorder.errors.size());
+                assertTrue(recorder.errors.get(i).contains("preview-only"));
+                assertFalse(recorder.destructive.get(i));
+                assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getField(c,"busy"));
+                assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getField(c,"installing"));
+                assertNull(org.robolectric.util.ReflectionHelpers.getField(c,"installThread"));
+                assertNull(org.robolectric.util.ReflectionHelpers.getField(c,"inspection"));
+            }
+            org.robolectric.Shadows.shadowOf(manager).removeUsbDevice(device);
+            c.prepareNativeUpdate(device,false,recorder);
+            assertEquals(3,recorder.errors.size());
+            assertFalse(recorder.destructive.get(2));
+        }
+    }
 }
