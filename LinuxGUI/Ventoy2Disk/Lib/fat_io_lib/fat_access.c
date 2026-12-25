@@ -237,6 +237,30 @@ int fatfs_sector_write(struct fatfs *fs, uint32 lba, uint8 *target, uint32 count
 // fatfs_sector_reader: From the provided startcluster and sector offset
 // Returns True if success, returns False if not (including if read out of range)
 //-----------------------------------------------------------------------------
+int fatfs_checked_file_cluster(struct fatfs *fs, uint32 start, uint32 index, uint32 *out)
+{
+    unsigned long long entries=(unsigned long long)fs->fat_sectors *
+        (FAT_SECTOR_SIZE/(fs->fat_type==FAT_TYPE_16?2:4));
+    uint32 cluster=start, slow=start, fast=start;
+    if(index>=entries) return traversal_corrupt();
+    for(uint32 i=0;;++i) {
+        if(traversal_stopped(0)) return 0;
+        if(cluster<2 || cluster>=entries || cluster>=0x0ffffff0UL ||
+           (fs->fat_type==FAT_TYPE_16 && cluster>=0xfff0UL)) return traversal_corrupt();
+        if(i==index) { *out=cluster; return 1; }
+        cluster=fatfs_find_next_cluster(fs,cluster);
+        if(fast!=FAT32_LAST_CLUSTER) {
+            slow=fatfs_find_next_cluster(fs,slow);
+            for(unsigned j=0;j<2;++j) {
+                if(fast<2 || fast>=entries || fast>=0x0ffffff0UL ||
+                   (fs->fat_type==FAT_TYPE_16 && fast>=0xfff0UL)) {fast=FAT32_LAST_CLUSTER;break;}
+                fast=fatfs_find_next_cluster(fs,fast);
+            }
+            if(fast!=FAT32_LAST_CLUSTER && slow==fast) return traversal_corrupt();
+        }
+    }
+}
+
 int fatfs_sector_reader(struct fatfs *fs, uint32 start_cluster, uint32 offset, uint8 *target)
 {
     uint32 sector_to_read = 0;
