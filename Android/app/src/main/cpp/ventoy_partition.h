@@ -40,6 +40,11 @@ int ventoy_android_validate_partition_plan(
     const ventoy_android_block_io *io,
     const ventoy_android_partition_plan *plan);
 
+/* Validate existing installation geometry, including later data starts. */
+int ventoy_android_validate_existing_partition_plan(
+    const ventoy_android_block_io *io,
+    const ventoy_android_partition_plan *plan);
+
 /* Internal destructive operation. The caller must hold exclusive logical
  * access to the same device whose identity and capacity were confirmed.
  * Authorization must be explicit and current; false must reject all writes.
