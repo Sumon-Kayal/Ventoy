@@ -1,0 +1,63 @@
+#include <jni.h>
+#include <errno.h>
+#include <stdint.h>
+#include "ventoy_block_io.h"
+
+/* Synchronous, thread-local JNI adapter. Never retain these references
+ * beyond the native invocation or transfer ownership of the USB device. */
+typedef struct {
+    JNIEnv *env;
+    jobject device;
+    jmethodID read;
+} java_block_context;
+
+static int java_read(void *opaque, uint64_t lba, uint32_t count, void *buffer) {
+    java_block_context *ctx = opaque;
+    JNIEnv *env = ctx->env;
+    if (lba > INT64_MAX || count > INT32_MAX / 512)
+        return -ERANGE;
+    jsize length = (jsize)(count * 512);
+    jbyteArray bytes = (*env)->NewByteArray(env, length);
+    if (!bytes) return -ENOMEM;
+    (*env)->CallVoidMethod(env, ctx->device, ctx->read,
+                         (jlong)lba, (jint)count, bytes, (jint)0);
+    if (!(*env)->ExceptionCheck(env))
+        (*env)->GetByteArrayRegion(env, bytes, 0, length, buffer);
+    (*env)->DeleteLocalRef(env, bytes);
+    /* Preserve Java exceptions, including cancellation and USB errors. */
+    return (*env)->ExceptionCheck(env) ? -EIO : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_sumon_ventoy_NativeVentoyBridge_readNative(
+        JNIEnv *env, jclass clazz, jobject device, jlong lba,
+        jint count, jobject destination) {
+    (void)clazz;
+    if (!device || !destination || lba < 0 || count <= 0)
+        return -EINVAL;
+    void *buffer = (*env)->GetDirectBufferAddress(env, destination);
+    jlong capacity = (*env)->GetDirectBufferCapacity(env, destination);
+    if (!buffer || capacity < (jlong)count * 512)
+        return -EINVAL;
+    jclass type = (*env)->GetObjectClass(env, device);
+    if (!type) return -EIO;
+    jmethodID blocks = (*env)->GetMethodID(env, type, "getBlockCount", "()J");
+    if (!blocks) return -EIO;
+    jmethodID size = (*env)->GetMethodID(env, type, "getBlockSize", "()I");
+    if (!size) return -EIO;
+    jmethodID read = (*env)->GetMethodID(env, type, "readBlocks", "(JI[BI)V");
+    if (!read) return -EIO;
+    jlong sectors = (*env)->CallLongMethod(env, device, blocks);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    jint sector_size = (*env)->CallIntMethod(env, device, size);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    if (sectors <= 0 || sector_size != 512) return -EINVAL;
+    java_block_context ctx = {env, device, read};
+    ventoy_android_block_io io = {
+        .context = &ctx,
+        .sector_count = (uint64_t)sectors,
+        .sector_size = (uint32_t)sector_size,
+        .read = java_read
+    };
+    return ventoy_android_read(&io, (uint64_t)lba, (uint32_t)count, buffer);
+}
