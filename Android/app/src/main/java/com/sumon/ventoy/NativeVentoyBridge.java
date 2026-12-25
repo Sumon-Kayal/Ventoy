@@ -125,7 +125,7 @@ final class NativeVentoyBridge {
             efiSectors = metadata[4];
             reservedTailSectors = metadata[5];
             long limit = blocks - (partitionStyle == PartitionStyle.GPT ? 33 : 0);
-            if (dataStart != 2048 || dataSectors <= 0 || dataStart >= limit
+            if (dataStart < 2048 || dataSectors <= 0 || dataStart >= limit
                     || dataSectors > limit - dataStart
                     || efiStart != dataStart + dataSectors || efiStart >= limit
                     || efiSectors != 65536 || efiSectors > limit - efiStart
