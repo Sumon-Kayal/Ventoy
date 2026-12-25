@@ -258,3 +258,86 @@ static inline int emit_metadata(const ventoy_android_exfat_layout *l,
     }
     return 0;
 }
+
+#define FORMAT_BATCH_SECTORS 32u
+typedef struct {
+    const ventoy_android_block_io *io;
+    const ventoy_android_exfat_layout *layout;
+    uint64_t first;
+    uint32_t count;
+    uint8_t data[FORMAT_BATCH_SECTORS][512];
+} format_writer;
+
+static int flush_batch(format_writer *w) {
+    if (!w->count) return 0;
+    if (w->first >= w->layout->partition_sectors ||
+        w->count > w->layout->partition_sectors - w->first)
+        return -ERANGE;
+    uint64_t lba = w->layout->partition_start + w->first;
+    int rc = ventoy_android_write(w->io, lba, w->count, w->data);
+    if (rc) return rc;
+    rc = ventoy_android_flush(w->io);
+    if (rc) return rc;
+    uint8_t actual[512];
+    for (uint32_t i = 0; i < w->count; ++i) {
+        rc = ventoy_android_read(w->io, lba + i, 1, actual);
+        if (rc) return rc;
+        if (memcmp(actual, w->data[i], sizeof actual)) return -EIO;
+    }
+    w->count = 0;
+    return 0;
+}
+
+static int write_metadata_sector(void *context, uint64_t relative,
+                                 const uint8_t *sector) {
+    format_writer *w = context;
+    if (relative >= w->layout->partition_sectors) return -ERANGE;
+    if (w->io->cancelled && w->io->cancelled(w->io->context))
+        return -ECANCELED;
+    if (w->count && (w->count == FORMAT_BATCH_SECTORS ||
+        relative != w->first + w->count)) {
+        int rc = flush_batch(w);
+        if (rc) return rc;
+    }
+    if (!w->count) w->first = relative;
+    memcpy(w->data[w->count++], sector, 512);
+    return 0;
+}
+
+static int check_existing_layout(const ventoy_android_block_io *io,
+                                 const ventoy_android_partition_plan *plan) {
+    ventoy_android_disk_layout actual;
+    int rc = ventoy_android_inspect_layout(io, &actual);
+    if (rc) return rc;
+    const ventoy_android_disk_layout *expected = &plan->layout;
+    if (actual.style != expected->style ||
+        actual.data_start != expected->data_start ||
+        actual.data_sectors != expected->data_sectors ||
+        actual.efi_start != expected->efi_start ||
+        actual.efi_sectors != expected->efi_sectors ||
+        actual.reserved_tail_sectors != expected->reserved_tail_sectors)
+        return -EINVAL;
+    return 0;
+}
+
+int ventoy_android_format_exfat(
+    const ventoy_android_block_io *io,
+    const ventoy_android_partition_plan *plan,
+    const ventoy_android_format_options *options,
+    bool explicitly_authorized) {
+    if (!explicitly_authorized) return -EPERM;
+    ventoy_android_exfat_layout layout;
+    int rc = ventoy_android_plan_exfat(io, plan, options, &layout);
+    if (rc) return rc;
+    if (!io->read || !io->write || !io->flush) return -ENOSYS;
+    if (!ventoy_android_exfat_upcase_data()) return -EIO;
+    rc = check_existing_layout(io, plan);
+    if (rc) return rc;
+    format_writer writer = { .io = io, .layout = &layout };
+    rc = emit_metadata(&layout, options, write_metadata_sector, &writer);
+    if (rc) return rc;
+    rc = flush_batch(&writer);
+    if (rc) return rc;
+    if (io->cancelled && io->cancelled(io->context)) return -ECANCELED;
+    return 0;
+}
