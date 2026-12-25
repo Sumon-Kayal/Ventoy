@@ -11,7 +11,8 @@ add_library(ventoy_usb_recovery SHARED
     ventoy_info.c
     ventoy_partition.c
     ventoy_bootloader.c
-    ventoy_format.c)
+    ventoy_format.c
+    ventoy_efi.c)
 set_target_properties(ventoy_usb_recovery PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED YES
