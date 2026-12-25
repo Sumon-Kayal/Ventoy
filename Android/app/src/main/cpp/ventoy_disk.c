@@ -54,6 +54,34 @@ int ventoy_android_inspect_layout(const ventoy_android_block_io *io,
         rc = ventoy_android_read(io, 2, 32, entries);
         if (rc) return rc;
         if (crc32(entries, sizeof entries) != le32(header + 88)) return -EINVAL;
+        /* Require a consistent backup GPT before trusting the layout. */
+        uint8_t backup[512], backup_sector[512];
+        rc = ventoy_android_read(io, limit - 1, 1, backup);
+        if (rc) return rc;
+        if (memcmp(backup, "EFI PART", 8)) return -EINVAL;
+        uint32_t backup_size = le32(backup + 12);
+        uint32_t backup_crc = le32(backup + 16);
+        if (backup_size != size || backup_size < 92 || backup_size > 512)
+            return -EINVAL;
+        memset(backup + 16, 0, 4);
+        if (crc32(backup, backup_size) != backup_crc ||
+            le32(backup + 8) != le32(header + 8) ||
+            le64(backup + 24) != limit - 1 ||
+            le64(backup + 32) != 1 ||
+            le64(backup + 40) != first ||
+            le64(backup + 48) != last ||
+            memcmp(backup + 56, header + 56, 16) ||
+            le64(backup + 72) != limit - 33 ||
+            le32(backup + 80) != 128 ||
+            le32(backup + 84) != 128 ||
+            le32(backup + 88) != le32(header + 88))
+            return -EINVAL;
+        for (uint32_t i = 0; i < 32; ++i) {
+            rc = ventoy_android_read(io, limit - 33 + i, 1, backup_sector);
+            if (rc) return rc;
+            if (memcmp(backup_sector, entries + i * 512, 512))
+                return -EINVAL;
+        }
         static const uint8_t name[] = {'V',0,'T',0,'O',0,'Y',0,'E',0,'F',0,'I',0,0,0};
         static const uint8_t zero_guid[16] = {0};
         if (!memcmp(entries, zero_guid, 16) ||
