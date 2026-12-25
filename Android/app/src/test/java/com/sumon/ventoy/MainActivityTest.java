@@ -151,4 +151,105 @@ public class MainActivityTest {
         java.util.concurrent.ExecutorService worker=org.robolectric.util.ReflectionHelpers.getField(deviceController,"worker");
         assertTrue(worker.isShutdown());
     }
+
+    public static class PreviewActivity extends MainActivity {
+        boolean available=true;
+        boolean started, secure;
+        VentoyDiskLayout.Scheme scheme;
+        long reserve;
+        @Override void checkNativeAssets(java.util.function.Consumer<Boolean> result){
+            result.accept(available);
+        }
+        @Override void startNativePreview(android.hardware.usb.UsbDevice device,long bytes,
+                VentoyDiskLayout.Scheme scheme,long reserve,boolean secure){
+            started=true;this.secure=secure;this.scheme=scheme;this.reserve=reserve;
+        }
+    }
+
+    @Test public void deterministicAssetsAndSecureBootDialog(){
+        var lifecycle=Robolectric.buildActivity(PreviewActivity.class).setup();
+        try{
+            PreviewActivity a=lifecycle.get();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(Boolean.TRUE,org.robolectric.util.ReflectionHelpers.getField(a,"nativeAssetsReady"));
+            android.hardware.usb.UsbDevice device=org.robolectric.util.ReflectionHelpers.newInstance(
+                    android.hardware.usb.UsbDevice.class);
+            org.robolectric.util.ReflectionHelpers.setField(device,"mName","/dev/bus/usb/001/010");
+            set(a,"selected",device);set(a,"inspectedCapacity",268435456L);
+            set(a,"topologyChanged",false);refreshControls(a);
+            for(int option=0;option<2;option++){
+                a.started=false;
+                a.chooseNativeSecureBoot(device,268435456L,VentoyDiskLayout.Scheme.GPT,8);
+                android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                assertNotNull(dialog);
+                dialog.getListView().performItemClick(dialog.getListView().getChildAt(option),option,option);
+                assertTrue(a.started);assertEquals(option==0,a.secure);
+                assertEquals(VentoyDiskLayout.Scheme.GPT,a.scheme);assertEquals(8L,a.reserve);
+            }
+            a.started=false;
+            a.chooseNativeSecureBoot(device,268435456L,VentoyDiskLayout.Scheme.MBR,0);
+            set(a,"topologyChanged",true);
+            android.app.AlertDialog stale=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            stale.getListView().performItemClick(stale.getListView().getChildAt(0),0,0);
+            assertFalse(a.started);
+            assertEnabled(a,R.string.install_unavailable,false);
+            assertEnabled(a,R.string.update_unavailable,false);
+        }finally{lifecycle.pause().stop().destroy();}
+    }
+
+    @Test public void nativeConfigurationMapsSchemesReservationAndSecureBoot(){
+        for(VentoyDiskLayout.Scheme scheme:VentoyDiskLayout.Scheme.values()){
+            for(boolean secure:new boolean[]{false,true}){
+                var config=MainActivity.nativeConfiguration(scheme,8,secure);
+                assertEquals(scheme.name(),config.style.name());
+                assertEquals(16384L,config.reservedSectors);
+                assertEquals(secure,config.secureBoot);
+                assertEquals(16,config.diskUuid().length);
+                assertFalse(java.util.Arrays.equals(new byte[16],config.diskUuid()));
+                byte[] guids=org.robolectric.util.ReflectionHelpers.getField(config,"guids");
+                assertEquals(48,guids.length);
+                if(scheme==VentoyDiskLayout.Scheme.MBR) assertArrayEquals(new byte[48],guids);
+                else {
+                    byte[] first=java.util.Arrays.copyOfRange(guids,0,16);
+                    byte[] second=java.util.Arrays.copyOfRange(guids,16,32);
+                    byte[] third=java.util.Arrays.copyOfRange(guids,32,48);
+                    assertFalse(java.util.Arrays.equals(first,second));
+                    assertFalse(java.util.Arrays.equals(first,third));
+                    assertFalse(java.util.Arrays.equals(second,third));
+                }
+            }
+        }
+        assertThrows(ArithmeticException.class,()->MainActivity.nativeConfiguration(
+                VentoyDiskLayout.Scheme.GPT,Long.MAX_VALUE,true));
+        assertThrows(IllegalArgumentException.class,()->MainActivity.nativeConfiguration(
+                VentoyDiskLayout.Scheme.MBR,-1,false));
+    }
+
+    @Test public void nativeOutcomeMessagesPreserveFailureAndSafetyInformation(){
+        var lifecycle=Robolectric.buildActivity(PreviewActivity.class).setup();
+        try{
+            MainActivity a=lifecycle.get();
+            assertEquals(a.getString(R.string.native_plan_expired),
+                    a.nativeOutcomeMessage(MainActivity.NativeOutcome.EXPIRED,"ignored"));
+            assertEquals(a.getString(R.string.native_plan_cancelled),
+                    a.nativeOutcomeMessage(MainActivity.NativeOutcome.CANCELLED,"ignored"));
+            assertEquals(a.getString(R.string.native_plan_disconnected),
+                    a.nativeOutcomeMessage(MainActivity.NativeOutcome.DISCONNECTED,"ignored"));
+            assertEquals(a.getString(R.string.native_plan_reviewed),
+                    a.nativeOutcomeMessage(MainActivity.NativeOutcome.REVIEWED,"ignored"));
+            String detail=a.getString(R.string.native_operation_failed,"I/O error");
+            assertEquals(a.getString(R.string.native_operation_partial_failure,detail),
+                    a.nativeOutcomeMessage(MainActivity.NativeOutcome.PARTIAL_FAILURE,"I/O error"));
+            assertEquals(detail,a.nativeOutcomeMessage(MainActivity.NativeOutcome.FAILED,"I/O error"));
+        }finally{lifecycle.pause().stop().destroy();}
+    }
+
+    @Test public void invalidNativePlanCannotBeFormatted(){
+        var lifecycle=Robolectric.buildActivity(PreviewActivity.class).setup();
+        try{
+            MainActivity a=lifecycle.get();
+            assertThrows(IllegalArgumentException.class,()->a.formatNativePlan(null,268435456L,
+                    null,false,new VentoyDeviceController.NativeApproval(null,null,null,"1.0.100")));
+        }finally{lifecycle.pause().stop().destroy();}
+    }
 }
