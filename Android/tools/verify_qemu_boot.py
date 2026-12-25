@@ -37,34 +37,43 @@ def execute(stream, command, arguments=None):
 
 def verify(socket_path, output, timeout):
     deadline = time.monotonic() + timeout
+    def remaining(limit):
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise TimeoutError("Ventoy menu not detected before timeout")
+        return min(limit, budget)
+
     output.mkdir(parents=True, exist_ok=True)
     with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(5)
         while True:
+            client.settimeout(remaining(5))
             try:
                 client.connect(socket_path)
                 break
             except (FileNotFoundError, ConnectionRefusedError):
                 if time.monotonic() >= deadline:
                     raise TimeoutError("QMP socket unavailable")
-                time.sleep(0.5)
+                time.sleep(remaining(0.5))
         with client.makefile("rwb") as stream:
+            client.settimeout(remaining(5))
             if "QMP" not in receive(stream):
                 raise RuntimeError("Missing QMP greeting")
+            client.settimeout(remaining(5))
             execute(stream, "qmp_capabilities")
             while time.monotonic() < deadline:
                 screenshot = (output / "screen.ppm").resolve()
+                client.settimeout(remaining(5))
                 execute(stream, "screendump", {"filename": str(screenshot)})
                 result = subprocess.run(
                     ["tesseract", str(screenshot), "stdout", "-l", "eng", "--psm", "11"],
-                    capture_output=True, text=True, check=True, timeout=15,
+                    capture_output=True, text=True, check=True, timeout=remaining(15),
                 )
                 with (output / "ocr.log").open("a", encoding="utf-8") as log:
                     log.write(result.stdout + "\n---\n")
-                if menu_detected(result.stdout):
+                if menu_detected(result.stdout) and time.monotonic() < deadline:
                     print("Ventoy menu and test ISO detected")
                     return
-                time.sleep(3)
+                time.sleep(remaining(3))
     raise TimeoutError("Ventoy menu not detected before timeout")
 
 
