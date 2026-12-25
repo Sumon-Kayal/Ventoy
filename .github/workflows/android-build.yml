@@ -80,7 +80,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y exfatprogs
-          echo "VENTOY_FSCK_EXFAT=$(command -v fsck.exfat)" >> "$GITHUB_ENV"
+          fsck_exfat="$(command -v fsck.exfat)"
+          test -x "$fsck_exfat"
+          echo "VENTOY_FSCK_EXFAT=$fsck_exfat" >> "$GITHUB_ENV"
       - name: Build and test
         working-directory: Android
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
