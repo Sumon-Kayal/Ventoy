@@ -158,15 +158,33 @@ int ventoy_android_write_partitions(const ventoy_android_block_io *io,
     memset(mbr + 446, 0, 64);
     mbr[510] = 0x55; mbr[511] = 0xaa;
     if (!gpt) {
-        /* Do not silently leave a previous GPT's backup metadata behind.
-         * Scheme conversion needs a separately authorized cleanup stage. */
-        uint8_t probe[512];
-        rc = ventoy_android_read(io, 1, 1, probe);
-        if (rc) return rc;
-        if (!memcmp(probe, "EFI PART", 8)) return -EINVAL;
-        rc = ventoy_android_read(io, n - 1, 1, probe);
-        if (rc) return rc;
-        if (!memcmp(probe, "EFI PART", 8)) return -EINVAL;
+        /* Explicitly authorized destructive reinstall: clear both GPT
+         * metadata regions if either header or the protective MBR exists. */
+        uint8_t probe[512], blank[512]={0};
+        bool old_gpt=false;
+        for(unsigned i=0;i<4;++i)
+            if(mbr[446+i*16+4]==0xee) old_gpt=true;
+        /* The original MBR entries were cleared above; reread them. */
+        rc=ventoy_android_read(io,0,1,probe);
+        if(rc) return rc;
+        for(unsigned i=0;i<4;++i)
+            if(probe[446+i*16+4]==0xee) old_gpt=true;
+        rc=ventoy_android_read(io,1,1,probe);
+        if(rc) return rc;
+        if(!memcmp(probe,"EFI PART",8)) old_gpt=true;
+        rc=ventoy_android_read(io,n-1,1,probe);
+        if(rc) return rc;
+        if(!memcmp(probe,"EFI PART",8)) old_gpt=true;
+        if(old_gpt) {
+            for(uint64_t i=n-33;i<n;++i) {
+                rc=write_checked(io,i,1,blank);
+                if(rc) return rc;
+            }
+            for(uint64_t i=1;i<34;++i) {
+                rc=write_checked(io,i,1,blank);
+                if(rc) return rc;
+            }
+        }
         mbr_entry(mbr + 446, 0x80, 0x07, (uint32_t)l->data_start,
                   (uint32_t)l->data_sectors);
         mbr_entry(mbr + 462, 0, plan->efi_system_type ? 0xef : 0x0e,
