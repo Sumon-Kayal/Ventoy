@@ -192,11 +192,13 @@ final class NativeVentoyBridge {
         InstallationAssets(byte[] mbr, byte[] core, byte[] efi, byte[] digest,
                            long coreStart) {
             this.mbr = checkedCopy(mbr, 512, 512);
-            this.core = checkedCopy(core, 512, 2040 * 512);
+            this.core = checkedCopy(core, 512, 2047 * 512);
             this.efi = checkedCopy(efi, 32 * 1024 * 1024, 32 * 1024 * 1024);
             this.digest = checkedCopy(digest, 32, 32);
-            if (core.length % 512 != 0 || coreStart < 1 || coreStart >= 2040
-                    || core.length / 512 > 2040 - coreStart
+            if (core.length % 512 != 0 || (coreStart != 1 && coreStart != 34)
+                    || core.length / 512 > 2048 - coreStart
+                    || (coreStart == 34 && (this.mbr[92] != 0x22
+                        || this.core[500] != 0x23))
                     || this.mbr[510] != 0x55 || this.mbr[511] != (byte) 0xaa)
                 throw new IllegalArgumentException("Invalid boot assets");
             this.coreStart = coreStart;
@@ -208,6 +210,25 @@ final class NativeVentoyBridge {
         if (bytes.length < min || bytes.length > max)
             throw new IllegalArgumentException("Invalid asset length");
         return bytes.clone();
+    }
+
+    private static byte[] newDiskUuid() {
+        byte[] uuid = new byte[16];
+        java.security.SecureRandom random = new java.security.SecureRandom();
+        do { random.nextBytes(uuid); } while (zeroUuid(uuid));
+        return uuid;
+    }
+
+    private static boolean zeroUuid(byte[] uuid) {
+        int bits = 0;
+        for (byte b : uuid) bits |= b;
+        return bits == 0;
+    }
+
+    private static byte[] checkedUuid(byte[] uuid) throws IOException {
+        if (uuid == null || uuid.length != 16 || zeroUuid(uuid))
+            throw new IOException("Invalid native disk UUID");
+        return uuid.clone();
     }
 
     /** GPT GUIDs use EFI mixed-endian encoding, not UUID network byte order. */
@@ -227,6 +248,7 @@ final class NativeVentoyBridge {
         final long volumeSerial;
         final String label;
         private final byte[] guids;
+        private final byte[] diskUuid;
         InstallationConfiguration(PartitionStyle style, long reservedSectors,
                 boolean efiSystemType, boolean secureBoot, int sectorsPerCluster,
                 long volumeSerial, String label, java.util.UUID diskGuid,
@@ -253,6 +275,7 @@ final class NativeVentoyBridge {
             this.secureBoot=secureBoot;
             this.sectorsPerCluster=sectorsPerCluster;
             this.volumeSerial=volumeSerial;
+            diskUuid=newDiskUuid();
             guids=new byte[48];
             if (style==PartitionStyle.GPT) {
                 java.util.UUID zero=new java.util.UUID(0,0);
@@ -264,6 +287,7 @@ final class NativeVentoyBridge {
                 putGuid(guids,0,diskGuid);putGuid(guids,16,dataGuid);putGuid(guids,32,efiGuid);
             }
         }
+        byte[] diskUuid() { return diskUuid.clone(); }
         private long[] encode(InstallationAssets a) {
             return new long[]{style==PartitionStyle.MBR?1:2,reservedSectors,
                     efiSystemType?1:0,sectorsPerCluster,volumeSerial,a.coreStart,secureBoot?1:0};
@@ -277,11 +301,16 @@ final class NativeVentoyBridge {
         private final InstallationConfiguration configuration;
         private final InstallationAssets assets;
         private final long[] metadata;
+        private final byte[] diskUuid;
+        byte[] diskUuid() { return diskUuid.clone(); }
         final long diskSectors, dataStart, dataSectors, efiStart, efiSectors, reservedTailSectors;
         private InstallationPlan(ScsiBlockDevice device, InstallationConfiguration configuration,
-                                 InstallationAssets assets,long[] metadata) throws IOException {
+                                 InstallationAssets assets,long[] metadata,byte[] uuid) throws IOException {
             this.device=device;this.configuration=configuration;this.assets=assets;
             this.metadata=metadata.clone();
+            this.diskUuid=checkedUuid(uuid);
+            if (!java.security.MessageDigest.isEqual(configuration.diskUuid,this.diskUuid))
+                throw new IOException("Installation UUID mismatch");
             diskSectors=metadata[0];dataStart=metadata[3];dataSectors=metadata[4];
             efiStart=metadata[5];efiSectors=metadata[6];reservedTailSectors=metadata[7];
             long limit=diskSectors-(configuration.style==PartitionStyle.GPT?33:0);
@@ -328,15 +357,17 @@ final class NativeVentoyBridge {
         NativeListener callbacks=new NativeListener(listener);
         if (callbacks.isCancelled()) throw new IOException("Installation cancelled");
         long[] metadata=new long[19];
+        byte[] uuid=new byte[16];
         int rc;
         try {
-            rc=preflightInstallNative(device,callbacks,config.encode(assets),config.label.toCharArray(),
-                    assets.mbr,assets.core,assets.efi,assets.digest,config.guids,metadata);
+            rc=preflightInstallWithIdentityNative(device,callbacks,config.encode(assets),config.label.toCharArray(),
+                    assets.mbr,assets.core,assets.efi,assets.digest,config.guids,metadata,config.diskUuid(),uuid);
         } catch (UnsatisfiedLinkError e) {
             throw new IOException("Native installation preflight unavailable",e);
         }
         if (rc!=0) throw new InstallationFailure(rc,0,false,null);
-        return new InstallationPlan(device,config,assets,metadata);
+        if (callbacks.isCancelled()) throw new IOException("Installation cancelled");
+        return new InstallationPlan(device,config,assets,metadata,uuid);
     }
 
     /** Internal only. Authorization must come from explicit user confirmation
@@ -354,8 +385,8 @@ final class NativeVentoyBridge {
         int[] result={-1,0,0};
         int rc;
         try {
-            rc=installNative(device,callbacks,c.encode(a),c.label.toCharArray(),
-                    a.mbr,a.core,a.efi,a.digest,c.guids,plan.metadata.clone(),true,result);
+            rc=installWithIdentityNative(device,callbacks,c.encode(a),c.label.toCharArray(),
+                    a.mbr,a.core,a.efi,a.digest,c.guids,plan.metadata.clone(),c.diskUuid(),plan.diskUuid(),true,result);
         } catch (UnsatisfiedLinkError e) {
             throw new IOException("Native installation binding unavailable",e);
         } catch (IOException | RuntimeException e) {
@@ -395,6 +426,8 @@ final class NativeVentoyBridge {
         private final long[] metadata;
         private final String[] versions;
         private final byte[] digest;
+        private final byte[] diskUuid;
+        byte[] diskUuid() { return diskUuid.clone(); }
         final InstallationInfo installed;
         final long diskSectors;
         final boolean efiSystemType;
@@ -402,7 +435,7 @@ final class NativeVentoyBridge {
         final boolean targetSecureBoot;
 
         private UpdatePlan(ScsiBlockDevice device, UpdateConfiguration configuration,
-                InstallationAssets assets, long[] metadata, String[] versions, byte[] digest)
+                InstallationAssets assets, long[] metadata, String[] versions, byte[] digest, byte[] uuid)
                 throws IOException {
             this.device=device;
             this.configuration=configuration;
@@ -410,6 +443,7 @@ final class NativeVentoyBridge {
             this.metadata=metadata.clone();
             this.versions=versions.clone();
             this.digest=digest.clone();
+            this.diskUuid=checkedUuid(uuid);
             diskSectors=metadata[0];
             targetVersion=configuration.targetVersion;
             targetSecureBoot=configuration.secureBoot;
@@ -453,17 +487,18 @@ final class NativeVentoyBridge {
         long[] metadata=new long[12];
         String[] versions=new String[2];
         byte[] digest=new byte[32];
+        byte[] uuid=new byte[16];
         int rc;
         try {
-            rc=preflightUpdateNative(device,callbacks,config.targetVersion,assets.coreStart,
+            rc=preflightUpdateWithIdentityNative(device,callbacks,config.targetVersion,assets.coreStart,
                     config.secureBoot?1:0,assets.mbr,assets.core,assets.efi,assets.digest,
-                    metadata,versions,digest);
+                    metadata,versions,digest,uuid);
         } catch (UnsatisfiedLinkError e) {
             throw new IOException("Native update preflight unavailable",e);
         }
         if (rc!=0) throw new UpdateFailure(rc,0,false,null);
         if (callbacks.isCancelled()) throw new IOException("Update cancelled");
-        return new UpdatePlan(device,config,assets,metadata,versions,digest);
+        return new UpdatePlan(device,config,assets,metadata,versions,digest,uuid);
     }
 
     /** Internal only. Explicit user authorization must refer to this plan.
@@ -483,9 +518,9 @@ final class NativeVentoyBridge {
         int[] result={-1,0,0};
         int rc;
         try {
-            rc=updateNative(device,callbacks,c.targetVersion,a.coreStart,c.secureBoot?1:0,
+            rc=updateWithIdentityNative(device,callbacks,c.targetVersion,a.coreStart,c.secureBoot?1:0,
                     a.mbr,a.core,a.efi,a.digest,plan.metadata.clone(),plan.versions.clone(),
-                    plan.digest.clone(),true,result);
+                    plan.digest.clone(),plan.diskUuid(),true,result);
         } catch (UnsatisfiedLinkError e) {
             throw new IOException("Native update binding unavailable",e);
         } catch (IOException | RuntimeException e) {
@@ -506,5 +541,23 @@ final class NativeVentoyBridge {
             OperationListener listener,String version,long coreStart,int secure,
             byte[] mbr,byte[] core,byte[] efi,byte[] digest,long[] plan,
             String[] versions,byte[] planDigest,boolean authorized,int[] result)
+            throws IOException;
+
+    private static native int preflightInstallWithIdentityNative(ScsiBlockDevice device,
+            OperationListener listener,long[] config,char[] label,byte[] mbr,byte[] core,
+            byte[] efi,byte[] digest,byte[] guids,long[] plan,byte[] uuid,byte[] planUuid)
+            throws IOException;
+    private static native int installWithIdentityNative(ScsiBlockDevice device,
+            OperationListener listener,long[] config,char[] label,byte[] mbr,byte[] core,
+            byte[] efi,byte[] digest,byte[] guids,long[] plan,byte[] uuid,byte[] planUuid,
+            boolean authorized,int[] result) throws IOException;
+    private static native int preflightUpdateWithIdentityNative(ScsiBlockDevice device,
+            OperationListener listener,String version,long coreStart,int secure,
+            byte[] mbr,byte[] core,byte[] efi,byte[] digest,long[] plan,
+            String[] versions,byte[] planDigest,byte[] planUuid) throws IOException;
+    private static native int updateWithIdentityNative(ScsiBlockDevice device,
+            OperationListener listener,String version,long coreStart,int secure,
+            byte[] mbr,byte[] core,byte[] efi,byte[] digest,long[] plan,
+            String[] versions,byte[] planDigest,byte[] planUuid,boolean authorized,int[] result)
             throws IOException;
 }
