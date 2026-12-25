@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Package Ventoy assets from trusted upstream reference installations.
+"""Package Ventoy assets from a trusted upstream archive or reference installations.
 
-Prepare four regular disk images with the same upstream release in an isolated
-VM (MBR/GPT, Secure Boot on/off). Extract actual upstream-installed boot bytes
-rather than guessing undocumented bootloader patches. Never open block devices.
-Requires mtools (mcopy, mdir). The printed manifest hash must be independently
-reviewed and pinned by application release tooling.
+Archive mode authenticates the Linux distribution and ports the explicit
+upstream shell/EFI file transformations onto disposable regular files.
+Reference mode extracts actual upstream-installed boot bytes from four images
+generated inside an isolated VM (MBR/GPT, Secure Boot on/off).
+Requires mtools; neither mode opens block devices. Independently review and
+pin the printed manifest hash before packaging release APKs.
 """
 import argparse
 import gzip
@@ -17,6 +18,7 @@ from pathlib import Path
 import re
 import stat
 import struct
+import tarfile
 import subprocess
 import tempfile
 import zlib
@@ -142,16 +144,203 @@ def inspect_efi(image, secure):
         return versions.pop().decode("ascii")
 
 
+
+def released_assets(archive, version, digest):
+    """Read only the three authenticated regular archive members; never extract a tar tree."""
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Invalid release version")
+    require(re.fullmatch(r"[0-9a-fA-F]{64}", digest), "Invalid release archive digest")
+    sizes = {"boot/boot.img": SECTOR, "boot/core.img.xz": (CORE_END - 1) * SECTOR,
+             "ventoy/ventoy.disk.img.xz": EFI_SIZE}
+    root = f"ventoy-{version}/"
+    results = {}
+    # Authenticate and parse the same open descriptor. Refuse devices, pipes and symlinks.
+    fd = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 128 * 1024 * 1024,
+                "Invalid release archive file")
+        archive_hash = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            archive_hash.update(chunk)
+        require(archive_hash.hexdigest() == digest.lower(), "Release archive SHA-256 mismatch")
+        stream.seek(0)
+        with tarfile.open(fileobj=stream, mode="r:gz") as package:
+            for member in package:
+                name = member.name.removeprefix("./")
+                if not name.startswith(root) or name[len(root):] not in sizes:
+                    continue
+                suffix = name[len(root):]
+                limit = sizes[suffix]
+                packed_limit = limit + 65536 if suffix.endswith(".xz") else limit
+                require(member.isfile() and suffix not in results and
+                        0 < member.size <= packed_limit, f"Invalid or duplicate archive asset: {suffix}")
+                with package.extractfile(member) as source:
+                    data = source.read(packed_limit + 1)
+                require(len(data) == member.size, f"Truncated archive asset: {suffix}")
+                if suffix.endswith(".xz"):
+                    decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ,
+                                                   memlimit=64 * 1024 * 1024)
+                    data = decoder.decompress(data, max_length=limit + 1)
+                    require(decoder.eof and not decoder.unused_data,
+                            f"Invalid XZ stream: {suffix}")
+                require(len(data) == limit, f"Unexpected asset size: {suffix}")
+                results[suffix] = data
+    require(results.keys() == sizes.keys(), "Missing upstream release assets")
+    return results["boot/boot.img"], results["boot/core.img.xz"], results["ventoy/ventoy.disk.img.xz"]
+
+
+def release_boot(boot, core):
+    """Port the explicit MBR/GPT writes in INSTALL/tool/VentoyWorker.sh.
+
+    GPT writes the first 2014 sectors of core at LBA 34 (not a slice starting
+    at sector 33), then patches absolute disk byte 17908. MBR starts at LBA 1.
+    """
+    require(len(core) == (CORE_END - 1) * SECTOR and any(core),
+            "Invalid release core template")
+    mbr = normalized_bootstrap(boot)
+    gpt = bytearray(mbr)
+    gpt[92] = 0x22
+    gpt_core = bytearray(core[:(CORE_END - CORE_START["gpt"]) * SECTOR])
+    gpt_core[17908 - CORE_START["gpt"] * SECTOR] = 0x23
+    suffix = bytes(70) + b"\x55\xaa"
+    return {"boot-mbr.img": mbr + suffix, "core-mbr.img": core,
+            "boot-gpt.img": bytes(gpt) + suffix, "core-gpt.img": bytes(gpt_core)}
+
+
+def plain_efi(image):
+    """Apply the file-level changes in vtoycli/partresize.c secureboot_proc.
+
+    Rename the original real GRUB binaries into the fallback paths after removing
+    the shim files. Unlike upstream's delete-and-rewrite, this retains the files'
+    original FAT timestamps and contents. Only a private regular image is edited.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "efi.img"
+        path.write_bytes(image)
+
+        def run(command, *arguments):
+            return subprocess.run([command, "-i", str(path), *arguments],
+                                  capture_output=True, check=True, timeout=30).stdout
+
+        def listing(directory):
+            return {line.decode("ascii").strip().casefold()
+                    for line in run("mdir", "-a", "-b", "::" + directory).splitlines()}
+
+        def read(name):
+            return run("mcopy", "::" + name, "-")
+
+        boot_dir = "/EFI/BOOT/"
+        before = listing(boot_dir)
+        root = listing("/")
+        config = read("/grub/grub.cfg")
+        # Preserve other architectures and all unrelated EFI bootstrap files.
+        originals = {}
+        expected = set(before)
+        for arch, extras in (("x64", ("MokManager.efi", "mmx64.efi")),
+                             ("ia32", ("mmia32.efi",))):
+            real = boot_dir + f"grub{arch}_real.efi"
+            fallback = boot_dir + f"BOOT{arch.upper()}.EFI"
+            real_key, fallback_key = ("::" + name.casefold() for name in (real, fallback))
+            require(real_key in before and fallback_key in before,
+                    f"Missing upstream {arch} shim/GRUB pair")
+            payload = read(real)
+            require(payload.startswith(b"MZ") and len(payload) <= EFI_SIZE,
+                    f"Invalid upstream {arch} GRUB executable")
+            originals[fallback] = payload
+            for name in (fallback, boot_dir + f"grub{arch}.efi",
+                         *(boot_dir + extra for extra in extras)):
+                key = "::" + name.casefold()
+                if key in before:
+                    run("mdel", "::" + name)
+                    expected.discard(key)
+            run("mren", "::" + real, "::" + fallback)
+            expected.discard(real_key)
+            expected.add(fallback_key)
+
+        enrollment = "/ENROLL_THIS_KEY_IN_MOKMANAGER.cer"
+        enroll_key = "::" + enrollment.casefold()
+        if enroll_key in root:
+            run("mdel", "::" + enrollment)
+            root.remove(enroll_key)
+        require(listing("/") == root and listing(boot_dir) == expected,
+                "Unexpected changes to EFI file inventory")
+        require(read("/grub/grub.cfg") == config, "GRUB configuration changed")
+        for name, payload in originals.items():
+            require(read(name) == payload, f"Plain EFI executable verification failed: {name}")
+        # For each untouched boot file, compare against the original image.
+        original = Path(tmp) / "original.img"
+        original.write_bytes(image)
+        for key in expected - {"::" + name.casefold() for name in originals}:
+            if key.endswith("/"):
+                continue
+            original_content = subprocess.run(["mcopy", "-i", str(original), key, "-"],
+                                              capture_output=True, check=True, timeout=30).stdout
+            require(run("mcopy", key, "-") == original_content, f"Unrelated EFI file changed: {key}")
+        result = bounded(path, EFI_SIZE)
+        require(len(result) == EFI_SIZE, "Plain EFI image size changed")
+        return result
+
+
+def write_assets(output, version, outputs, efi_images):
+    manifest = {"format": "1", "version": version}
+    for scheme, start in CORE_START.items():
+        manifest[f"core-{scheme}.img.lba"] = str(start)
+    for mode, efi in efi_images.items():
+        name = f"efi-{mode}.img.gz"
+        buffer = io.BytesIO()
+        with gzip.GzipFile(filename="", mode="wb", fileobj=buffer,
+                           compresslevel=9, mtime=0) as stream:
+            stream.write(efi)
+        packed = buffer.getvalue()
+        require(len(packed) <= EFI_SIZE + 65536, "Compressed EFI exceeds loader limit")
+        outputs[name] = packed
+        manifest[f"efi-{mode}.img.sha256"] = sha(efi)
+    for name, data in outputs.items():
+        manifest[name + ".sha256"] = sha(data)
+    manifest_bytes = "".join(f"{k}={v}\n" for k, v in sorted(manifest.items())).encode("ascii")
+    require(not output.exists(), "Output already exists; use a fresh directory")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        staging = Path(tmp) / "ventoy"
+        staging.mkdir()
+        for name, data in outputs.items():
+            (staging / name).write_bytes(data)
+        (staging / "manifest.properties").write_bytes(manifest_bytes)
+        staging.rename(output)
+    print("Manifest SHA-256:", sha(manifest_bytes))
+    print("Review and pin this digest independently in release configuration.")
+
+
+def prepare_release(args):
+    boot, core, secure = released_assets(args.archive, args.version, args.archive_sha256)
+    require(inspect_efi(secure, True) == args.version, "Upstream embedded version mismatch")
+    plain = plain_efi(secure)
+    require(inspect_efi(plain, False) == args.version, "Plain EFI embedded version mismatch")
+    write_assets(args.output, args.version, release_boot(boot, core),
+                 {"secure": secure, "plain": plain})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release", type=Path, required=True,
-                        help="Extracted trusted upstream Linux release")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--release", type=Path, help="Extracted trusted upstream Linux release")
+    source.add_argument("--archive", type=Path, help="Authenticated upstream Linux release archive")
+    parser.add_argument("--version", help="Expected upstream release version (archive mode)")
+    parser.add_argument("--archive-sha256", help="Independently trusted archive digest (archive mode)")
     for scheme in ("mbr", "gpt"):
         for mode in ("secure", "plain"):
-            parser.add_argument(f"--{scheme}-{mode}", type=Path, required=True)
+            parser.add_argument(f"--{scheme}-{mode}", type=Path)
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[1]
                         / "app/src/main/assets/ventoy")
     args = parser.parse_args()
+    references = [args.mbr_secure, args.mbr_plain, args.gpt_secure, args.gpt_plain]
+    if args.archive:
+        require(args.version and args.archive_sha256 and not any(references),
+                "Archive mode requires version and archive digest without reference images")
+        prepare_release(args)
+        return
+    require(all(references) and not args.version and not args.archive_sha256,
+            "Reference mode requires all four reference images")
     release = args.release
     original_boot = bounded(release / "boot/boot.img", 512)
     require(len(original_boot) == 512 and original_boot[510:] == b"\x55\xaa",
@@ -165,7 +354,7 @@ def main():
         original_efi = stream.read(EFI_SIZE + 1)
     version = inspect_efi(original_efi, True)
     outputs = {}
-    manifest = {"format": "1", "version": version}
+    images = {}
     for scheme in ("mbr", "gpt"):
         variants = {}
         for mode in ("secure", "plain"):
@@ -173,43 +362,19 @@ def main():
             require(inspect_efi(efi, mode == "secure") == version,
                     "Reference installation version mismatch")
             variants[mode] = (normalized_bootstrap(mbr), core, start)
-            name = f"efi-{mode}.img.gz"
-            buffer = io.BytesIO()
-            with gzip.GzipFile(filename="", mode="wb", fileobj=buffer,
-                               compresslevel=9, mtime=0) as stream:
-                stream.write(efi)
-            packed = buffer.getvalue()
-            require(len(packed) <= EFI_SIZE + 65536, "Compressed EFI exceeds loader limit")
-            if name in outputs:
-                require(outputs[name] == packed, "EFI differs between partition schemes")
-            outputs[name] = packed
-            manifest[f"efi-{mode}.img.sha256"] = sha(efi)
+            if mode in images:
+                require(images[mode] == efi, "EFI differs between partition schemes")
+            images[mode] = efi
         require(variants["secure"] == variants["plain"],
                 "Boot assets differ between Secure Boot modes")
-        bootstrap, core, start = variants["secure"]
-        # Exclude reference UUID, disk signature and partition metadata.
-        # Only the normalized bootstrap is consumed by the native writer.
+        bootstrap, core, _ = variants["secure"]
         outputs[f"boot-{scheme}.img"] = bootstrap + bytes(70) + b"\x55\xaa"
         outputs[f"core-{scheme}.img"] = core
-        manifest[f"core-{scheme}.img.lba"] = str(start)
-    for name, data in outputs.items():
-        manifest[name + ".sha256"] = sha(data)
-    manifest_bytes = "".join(f"{k}={v}\n" for k, v in sorted(manifest.items())).encode("ascii")
-    require(not args.output.exists(), "Output already exists; use a fresh directory")
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
-        staging = Path(tmp) / "ventoy"
-        staging.mkdir()
-        for name, data in outputs.items():
-            (staging / name).write_bytes(data)
-        (staging / "manifest.properties").write_bytes(manifest_bytes)
-        staging.rename(args.output)
-    print("Manifest SHA-256:", sha(manifest_bytes))
-    print("Review and pin this digest independently in release configuration.")
+    write_assets(args.output, version, outputs, images)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, lzma.LZMAError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, lzma.LZMAError, tarfile.TarError, subprocess.SubprocessError) as exc:
         raise SystemExit(f"Asset preparation failed: {exc}") from exc

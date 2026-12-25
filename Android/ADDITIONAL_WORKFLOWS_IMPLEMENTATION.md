@@ -4,7 +4,7 @@
 **Repository:** Sumon-Kayal/Ventoy  
 **Target branch:** `for-android-development`  
 **Pull request:** [#2](https://github.com/Sumon-Kayal/Ventoy/pull/2)  
-**Status:** Phase 1 file-backed integration is implemented; authenticated upstream asset runs and remaining qualification phases are pending.
+**Status:** Phase 1 file-backed integration and local authenticated Ventoy 1.1.19 image tests are complete; automatic upstream CI and remaining qualification phases require verification.
 
 ## 1. Scope and existing CI
 
@@ -32,11 +32,12 @@ Keep the native compilation and Python asset tests passing before adding further
 - [x] Implement a host test executable linked to the same native engine sources used by Android.
 - [x] Implement bounded file-backed sector reads, writes, flushes and cancellation; reject out-of-range operations.
 - [x] Authenticate native asset manifests against an independently supplied trusted SHA-256 digest (manual trusted-artifact run).
+- [x] Prepare all six native assets unprivileged from the upstream archive, check its independently published digest and repeatability, test the real engine and publish same-repository artifacts.
 - [x] Generate sparse MBR and GPT images with reserved-tail sentinels and secure/plain EFI variants.
 - [x] Run fresh install, update, reinstall, and negative preflight tests; inspect the resulting images independently.
 - [x] Build with strict compiler warnings and ASan/UBSan; upload image metadata and logs, plus authenticated test images.
 
-**Acceptance:** Real native engine calls succeed for valid fixtures; invalid fixtures fail safely; images pass independent layout checks. Synthetic automatic runs exercise the engine without bootable firmware; only the distinct manual job with an independently trusted asset artifact can qualify upstream assets. Hardware and boot qualification remain pending.
+**Acceptance:** Real native engine calls succeed for valid fixtures; invalid fixtures fail safely; images pass independent layout checks. Synthetic automatic runs exercise the engine without bootable firmware. The pinned upstream archive job additionally exercises the actual release boot assets, and a separate manual job consumes an independently pinned manifest. Local native file-backed tests passed with Ventoy 1.1.19; CI run results must be checked independently. Hardware and boot qualification remain pending.
 
 ### Phase 2 — `android-boot-test.yml`
 
@@ -117,7 +118,7 @@ Keep the native compilation and Python asset tests passing before adding further
 | android-build.yml | Existing | Push, PR, manual |
 | android-regression.yml | Existing | Push, PR, manual |
 | android-codeql.yml | Existing | Push, PR, manual |
-| android-native-integration.yml | Implemented; authenticated run pending | Bounded push/PR, manual |
+| android-native-integration.yml | Implemented; local authenticated image tests passed, CI verification pending | Bounded push/PR, manual |
 | android-boot-test.yml | Planned | Scheduled/manual, optional bounded PR |
 | android-disk-integrity.yml | Planned | Bounded push/PR, scheduled/manual |
 | android-instrumentation.yml | Planned | Bounded push/PR, scheduled/manual |

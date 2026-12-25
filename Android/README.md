@@ -41,7 +41,7 @@ USB support is scoped to SCSI-transparent Bulk-Only Transport (not USB Attached 
 
 Read-only MBR/GPT inspection validates boot indicators, primary bounds, protective MBR geometry and overlaps. GPT inspection validates the primary header and entry CRCs, disk and partition identifiers, and entry geometry. Strict backup verification uses the same validated primary snapshot and compares the declared entry bytes. Native update qualification requires the supported canonical protective MBR and 128-entry GPT layout with matching valid backups; hybrid MBRs and extended MBR containers are not eligible for native updates. Partition table slots are retained even when entries are empty, so the heuristic does not mistake a later partition for the installed EFI partition.
 
-Public installation and update operations remain disabled. Native installation and update engines are implemented and exercised with disposable synthetic disk images, but authenticated upstream boot assets, physical USB behavior and actual ISO boot compatibility remain unqualified. This is an independent Android implementation of Ventoy disk operations, not a drop-in build of the desktop installer.
+Public installation and update operations remain disabled. Native installation and update engines are implemented and have passed disposable file-backed MBR/GPT install, update and reinstall tests with both synthetic fixtures and the authenticated Ventoy 1.1.19 Linux release. Physical USB behavior, firmware boot and actual ISO boot compatibility remain unqualified. This is an independent Android implementation of Ventoy disk operations, not a drop-in build of the desktop installer.
 
 ## Requirements
 
@@ -83,7 +83,7 @@ The expected debug APK location is `app/build/outputs/apk/debug/app-debug.apk`. 
 | --- | --- |
 | `app/src/main/java/com/sumon/ventoy/` | Android application and USB inspection code |
 | `app/src/main/cpp/` | Native block I/O, disk inspection, partitioning, formatting, EFI, bootloader and installation/update engines |
-| `scripts/prepare-ventoy-assets.py` | Package authenticated native assets from upstream reference images |
+| `scripts/prepare-ventoy-assets.py` | Package authenticated native assets from upstream release archives or reference images |
 | `scripts/generate-ventoy-reference-images.sh` | Generate reference images in an isolated disposable Linux VM |
 | `scripts/test-prepare-ventoy-assets.py` | Asset packaging regression tests |
 | `app/src/test/` | Host JVM and Android regression tests |
@@ -97,7 +97,7 @@ The expected debug APK location is `app/build/outputs/apk/debug/app-debug.apk`. 
 | `../.github/workflows/android-codeql.yml` | Java/Kotlin and native C/C++ security analysis |
 | `../.github/workflows/android-regression.yml` | Foundation integrity checks and unit tests |
 | `tests/run-native-image-integration.sh` | File-backed native integration and independent image inspection |
-| `../.github/workflows/android-native-integration.yml` | Automatic synthetic image tests and manual authenticated asset integration |
+| `../.github/workflows/android-native-integration.yml` | Automatic synthetic and pinned upstream release image tests; manual independently pinned artifact integration |
 
 ## Native architecture
 
@@ -125,7 +125,21 @@ The native asset manager expects a manifest and six files under `app/src/main/as
 - `core-mbr.img` and `core-gpt.img`.
 - `efi-secure.img.gz` and `efi-plain.img.gz`.
 
-Use the reference-image generator only inside a disposable Linux VM with the required upstream release and loop-device tooling. Review the script and its command-line usage before running it; it invokes privileged disk operations. The Python packager extracts normalized boot assets, checks scheme-specific geometry and patches, verifies EFI markers, and emits deterministic compressed images and a manifest. Independently authenticate the upstream release before generating references, and review the resulting manifest digest before trusting it.
+The preferred asset preparation path requires only Python 3.10+ and mtools; it does not run the upstream installer or access block devices. Obtain the Linux archive SHA-256 independently from [Ventoy's official download page](https://www.ventoy.net/en/download.html), then run from `Android/`:
+
+```sh
+python3 scripts/prepare-ventoy-assets.py \
+  --archive /path/to/ventoy-1.1.19-linux.tar.gz \
+  --version 1.1.19 \
+  --archive-sha256 <independently-verified-archive-sha256> \
+  --output /tmp/native-ventoy-assets
+```
+
+The archive path authenticates before parsing, extracts only the three expected regular members, applies the upstream MBR/GPT core placement and explicit GPT patches, and preserves the original Secure Boot EFI image. The plain image replaces the x64 and IA32 shim paths with the upstream real GRUB executables and removes the same enrollment files as the upstream Linux installer. It uses FAT renames rather than the original delete-and-rewrite operation, so plain-image bytes may differ from a desktop-generated reference; the fallback payloads and unchanged boot files are verified. Repeated preparation is required to produce identical output in the same toolchain.
+
+Alternatively, use the reference-image generator only inside a disposable Linux VM with the required upstream release and loop-device tooling. Review the script before invoking its privileged disk operations. Independently authenticate the upstream release before generating references.
+
+For both approaches, review the resulting manifest digest independently before trusting it for an APK. Archive authentication and successful disk-image tests do not establish firmware bootability.
 
 Supply the trusted manifest digest using Gradle property `ventoyManifestSha256` or environment variable `VENTOY_MANIFEST_SHA256`. For example, with an independently verified digest in the environment:
 
@@ -167,7 +181,7 @@ cd Android
 bash tests/run-native-image-integration.sh --output /tmp/ventoy-native-integration
 ```
 
-Choose an output path that does not already exist. This creates disposable regular files only, compiles with ASan/UBSan, and independently checks both partition schemes, exFAT boot geometry, EFI contents, UUID preservation and protected sectors. No loop or physical block devices are accessed. For an upstream asset test, supply `--assets /path/to/ventoy --manifest-sha256 <independently-trusted-digest>`. The manual CI job retrieves the named same-repository asset artifact and requires that digest. A synthetic run is not evidence of firmware bootability.
+Choose an output path that does not already exist. This creates disposable regular files only, compiles with ASan/UBSan, and independently checks both partition schemes, exFAT boot geometry, EFI contents, UUID preservation and protected sectors. No loop or physical block devices are accessed. For an upstream asset test, supply `--assets /path/to/ventoy --manifest-sha256 <independently-trusted-digest>`. The automatic CI upstream job downloads Ventoy 1.1.19 using the official SHA-256 pinned in the workflow, executes the asset producer regressions, checks reproducible preparation, exercises the real native engine with those assets, and publishes `native-ventoy-assets`, `native-release-images` and diagnostic artifacts for three days. The derived digest is reported as test provenance, not an automatically trusted APK release anchor. The manual CI job retrieves a named same-repository asset artifact and requires an independently reviewed digest. Neither a synthetic nor a real-asset image run is evidence of firmware bootability.
 
 ### Manual asset builds and boot verification
 

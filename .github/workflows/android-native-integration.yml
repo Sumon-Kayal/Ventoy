@@ -46,6 +46,86 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  upstream:
+    name: Pinned upstream release native install/update
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # Independently published by https://www.ventoy.net/en/download.html.
+      # Review both values together when upgrading the pinned release.
+      VENTOY_VERSION: '1.1.19'
+      VENTOY_ARCHIVE_SHA256: '7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9'
+      ASAN_OPTIONS: abort_on_error=1:detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install unprivileged FAT image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mtools
+          test "$(id -u)" -ne 0
+          for tool in mformat mmd mcopy mdir mdel mren; do command -v "$tool"; done
+      - name: Run native asset producer regressions
+        run: python3 -B Android/scripts/test-prepare-ventoy-assets.py -v
+      - name: Download independently pinned upstream release and prepare assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/ventoy-linux.tar.gz"
+          curl --fail --location --retry 3 --max-time 180 --max-filesize 134217728 \
+            --proto '=https' --proto-redir '=https' \
+            "https://github.com/ventoy/Ventoy/releases/download/v${VENTOY_VERSION}/ventoy-${VENTOY_VERSION}-linux.tar.gz" -o "$archive"
+          printf '%s  %s\n' "$VENTOY_ARCHIVE_SHA256" "$archive" | sha256sum --check
+          for directory in native-release-assets native-release-assets-repeat; do
+            python3 -B Android/scripts/prepare-ventoy-assets.py \
+              --archive "$archive" --version "$VENTOY_VERSION" \
+              --archive-sha256 "$VENTOY_ARCHIVE_SHA256" --output "$RUNNER_TEMP/$directory"
+          done
+          diff -qr "$RUNNER_TEMP/native-release-assets" "$RUNNER_TEMP/native-release-assets-repeat"
+          digest=$(sha256sum "$RUNNER_TEMP/native-release-assets/manifest.properties" | cut -d ' ' -f1)
+          echo "NATIVE_TEST_MANIFEST_SHA256=$digest" >> "$GITHUB_ENV"
+          {
+            echo "### Authenticated upstream asset producer"
+            echo "- Ventoy release: $VENTOY_VERSION"
+            echo "- Pinned upstream archive SHA-256: $VENTOY_ARCHIVE_SHA256"
+            echo "- Derived native test manifest SHA-256: $digest"
+            echo "- Source commit: $GITHUB_SHA"
+            echo "- Artifact run: $GITHUB_RUN_ID"
+            echo "- Release builds still require an independently reviewed manifest digest."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Exercise real Ventoy assets through the native engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash Android/tests/run-native-image-integration.sh \
+            --output "$RUNNER_TEMP/native-release-integration" \
+            --assets "$RUNNER_TEMP/native-release-assets" \
+            --manifest-sha256 "$NATIVE_TEST_MANIFEST_SHA256" 2>&1 | tee "$RUNNER_TEMP/native-release-integration.log"
+          echo "MBR/GPT file-backed install, update and reinstall verified. Firmware boot and physical USB remain unqualified." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-release-integration-diagnostics
+          path: |
+            ${{ runner.temp }}/native-release-integration.log
+            ${{ runner.temp }}/native-release-integration/report.json
+          retention-days: 3
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-ventoy-assets
+          path: ${{ runner.temp }}/native-release-assets/
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-release-images
+          path: ${{ runner.temp }}/native-release-integration/
+          retention-days: 3
+          if-no-files-found: error
+
   authenticated:
     name: Authenticated file-backed native install/update
     if: github.event_name == 'workflow_dispatch'

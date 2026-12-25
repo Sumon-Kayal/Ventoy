@@ -4,6 +4,9 @@ import gzip
 import io
 import hashlib
 import importlib.util
+import lzma
+import shutil
+import tarfile
 from pathlib import Path
 import struct
 import subprocess
@@ -226,6 +229,134 @@ class AssetTests(unittest.TestCase):
                 self.assertEqual(core[500], 0x23)
         self.assertEqual(manifest["core-mbr.img.lba"], "1")
         self.assertEqual(manifest["core-gpt.img.lba"], "34")
+
+
+class ReleaseArchiveTests(unittest.TestCase):
+    version = "1.1.19"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.boot = bytes(range(256)) + bytes(254) + b"\x55\xaa"
+        self.core = bytes((i % 251 for i in range((P.CORE_END - 1) * P.SECTOR)))
+
+    def archive(self, efi, *, duplicate=False, missing=False, link=False, trailing=False):
+        path = self.root / "release.tar.gz"
+        with tarfile.open(path, "w:gz") as package:
+            members = {
+                "boot/boot.img": self.boot,
+                "boot/core.img.xz": lzma.compress(self.core) + (b"garbage" if trailing else b""),
+                "ventoy/ventoy.disk.img.xz": lzma.compress(efi),
+            }
+            for suffix, data in members.items():
+                if missing and suffix.startswith("ventoy/"):
+                    continue
+                entry = tarfile.TarInfo(f"./ventoy-{self.version}/{suffix}")
+                entry.size = len(data)
+                if link and suffix == "boot/boot.img":
+                    entry.type = tarfile.SYMTYPE
+                    entry.linkname = "/dev/zero"
+                    entry.size = 0
+                package.addfile(entry, io.BytesIO(data))
+                if duplicate and suffix == "boot/boot.img":
+                    package.addfile(entry, io.BytesIO(data))
+            # Unrelated paths are never extracted or executed.
+            unwanted = tarfile.TarInfo("../../outside")
+            unwanted.size = 3
+            package.addfile(unwanted, io.BytesIO(b"bad"))
+        return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_archive_authentication_geometry_and_gpt_patches(self):
+        efi = bytes(P.EFI_SIZE)
+        path, digest = self.archive(efi)
+        self.assertEqual(P.released_assets(path, self.version, digest), (self.boot, self.core, efi))
+        outputs = P.release_boot(self.boot, self.core)
+        self.assertEqual(outputs["core-mbr.img"], self.core)
+        self.assertEqual(outputs["boot-mbr.img"][:440], P.normalized_bootstrap(self.boot))
+        gboot = bytearray(outputs["boot-mbr.img"])
+        gboot[92] = 0x22
+        self.assertEqual(outputs["boot-gpt.img"], gboot)
+        gcore = bytearray(self.core[:2014 * 512])
+        gcore[500] = 0x23
+        self.assertEqual(outputs["core-gpt.img"], gcore)
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            P.released_assets(path, self.version, "0" * 64)
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            P.released_assets(path, "1.1.18", digest)
+
+    def test_reject_incomplete_duplicate_link_malformed_and_oversized_assets(self):
+        for condition, message in (("duplicate", "duplicate"), ("missing", "Missing"),
+                                   ("link", "Invalid"), ("trailing", "XZ")):
+            with self.subTest(condition=condition):
+                path, digest = self.archive(bytes(P.EFI_SIZE), **{condition: True})
+                with self.assertRaisesRegex(ValueError, message):
+                    P.released_assets(path, self.version, digest)
+        path, digest = self.archive(bytes(P.EFI_SIZE + 1))
+        with self.assertRaises(ValueError):
+            P.released_assets(path, self.version, digest)
+        with self.assertRaises(ValueError):
+            P.released_assets(path, "bad/version", digest)
+        with self.assertRaises(ValueError):
+            P.release_boot(self.boot, b"short")
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in
+                             ("mformat", "mmd", "mcopy", "mdir", "mdel", "mren")),
+                         "mtools required for real FAT image regression")
+    def test_end_to_end_release_archive_with_real_fat_image(self):
+        image = self.root / "secure.img"
+        with image.open("wb") as f:
+            f.truncate(P.EFI_SIZE)
+
+        def mtool(tool, *args):
+            return subprocess.run([tool, "-i", str(image), *args],
+                                  capture_output=True, check=True, timeout=30).stdout
+
+        mtool("mformat", "-T", "65536", "-h", "64", "-s", "32", "-v", "VTOYEFI", "::")
+        for directory in ("::/EFI", "::/EFI/BOOT", "::/grub"):
+            mtool("mmd", directory)
+        files = {
+            "EFI/BOOT/BOOTX64.EFI": b"MZ-x64-shim",
+            "EFI/BOOT/grubx64_real.efi": b"MZ-real-x64",
+            "EFI/BOOT/BOOTIA32.EFI": b"MZ-ia32-shim",
+            "EFI/BOOT/grubia32_real.efi": b"MZ-real-ia32",
+            "EFI/BOOT/grubia32.efi": b"MZ-extra",
+            "EFI/BOOT/mmx64.efi": b"MZ-mok-x64",
+            "EFI/BOOT/mmia32.efi": b"MZ-mok-ia32",
+            "EFI/BOOT/BOOTAA64.EFI": b"MZ-arm64",
+            "EFI/BOOT/fbx64.efi": b"MZ-fallback-helper",
+            "ENROLL_THIS_KEY_IN_MOKMANAGER.cer": b"cert",
+            "grub/grub.cfg": f'set VENTOY_VERSION="{self.version}"\n'.encode(),
+        }
+        for name, content in files.items():
+            source = self.root / "payload"
+            source.write_bytes(content)
+            mtool("mcopy", str(source), "::/" + name)
+        secure = image.read_bytes()
+        archive, digest = self.archive(secure)
+        first, second = self.root / "first", self.root / "second"
+        args = ["prepare", "--archive", str(archive), "--version", self.version,
+                "--archive-sha256", digest, "--output"]
+        with patch.object(sys, "argv", args + [str(first)]):
+            P.main()
+        with patch.object(sys, "argv", args + [str(second)]):
+            P.main()
+        self.assertEqual(sorted(p.name for p in first.iterdir()),
+                         sorted(p.name for p in second.iterdir()))
+        for item in first.iterdir():
+            self.assertEqual(item.read_bytes(), (second / item.name).read_bytes())
+        self.assertEqual(gzip.decompress((first / "efi-secure.img.gz").read_bytes()), secure)
+        plain = gzip.decompress((first / "efi-plain.img.gz").read_bytes())
+        image.write_bytes(plain)
+        self.assertEqual(mtool("mcopy", "::/EFI/BOOT/BOOTX64.EFI", "-"), files["EFI/BOOT/grubx64_real.efi"])
+        self.assertEqual(mtool("mcopy", "::/EFI/BOOT/BOOTIA32.EFI", "-"), files["EFI/BOOT/grubia32_real.efi"])
+        self.assertEqual(mtool("mcopy", "::/EFI/BOOT/BOOTAA64.EFI", "-"), files["EFI/BOOT/BOOTAA64.EFI"])
+        self.assertEqual(mtool("mcopy", "::/grub/grub.cfg", "-"), files["grub/grub.cfg"])
+        self.assertNotIn(b"grubx64_real.efi", mtool("mdir", "-b", "::/EFI/BOOT/").lower())
+        self.assertNotIn(b"enroll_this_key", mtool("mdir", "-b", "::/").lower())
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            P.write_assets(first, self.version, P.release_boot(self.boot, self.core),
+                           {"secure": secure, "plain": plain})
 
 
 if __name__ == "__main__":
