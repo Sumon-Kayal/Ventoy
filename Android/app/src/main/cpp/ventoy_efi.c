@@ -36,10 +36,15 @@ static void sha_block(uint32_t h[8], const uint8_t *p) {
     h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=z;
 }
 /* The image length is fixed and divisible by 64. */
-static bool digest_matches(const ventoy_android_efi_assets *a) {
+static int check_digest(const ventoy_android_block_io *io,
+                        const ventoy_android_efi_assets *a) {
     uint32_t h[8]={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
                    0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
-    for (size_t i=0;i<a->image_size;i+=64) sha_block(h,a->image+i);
+    for (size_t i=0;i<a->image_size;i+=64) {
+        if (i%65536==0 && io->cancelled && io->cancelled(io->context))
+            return -ECANCELED;
+        sha_block(h,a->image+i);
+    }
     uint8_t pad[64]={0x80};
     uint64_t bits=(uint64_t)a->image_size*8;
     for (unsigned i=0;i<8;++i) pad[63-i]=(uint8_t)(bits>>(8*i));
@@ -47,7 +52,7 @@ static bool digest_matches(const ventoy_android_efi_assets *a) {
     unsigned diff=0;
     for (unsigned i=0;i<32;++i)
         diff|=(uint8_t)(h[i/4]>>(24-8*(i%4)))^a->expected_sha256[i];
-    return diff==0;
+    return diff ? -EIO : 0;
 }
 static uint32_t le16(const uint8_t *p) {
     return p[0]|(uint32_t)p[1]<<8;
@@ -103,7 +108,8 @@ int ventoy_android_validate_efi_assets(
         (assets->secure_boot!=VENTOY_ANDROID_EFI_SECURE_BOOT_ENABLED &&
          assets->secure_boot!=VENTOY_ANDROID_EFI_SECURE_BOOT_DISABLED)) return -EINVAL;
     if (io->cancelled && io->cancelled(io->context)) return -ECANCELED;
-    if (!digest_matches(assets)) return -EIO;
+    rc=check_digest(io,assets);
+    if (rc) return rc;
     rc=validate_bpb(assets->image);
     if (rc) return rc;
     image_reader reader={assets,io,plan->layout.efi_start};
@@ -131,4 +137,66 @@ int ventoy_android_validate_efi_assets(
     ventoy_android_fat_session_close(session);
     if (!rc && image_cancelled(&reader)) rc=-ECANCELED;
     return rc;
+}
+
+/* Require the complete canonical on-disk layout to match before writing. */
+static int check_existing_layout(const ventoy_android_block_io *io,
+                                 const ventoy_android_partition_plan *plan) {
+    ventoy_android_disk_layout actual;
+    int rc = ventoy_android_inspect_layout(io, &actual);
+    if (rc) return rc;
+    const ventoy_android_disk_layout *expected = &plan->layout;
+    if (actual.style != expected->style ||
+        actual.data_start != expected->data_start ||
+        actual.data_sectors != expected->data_sectors ||
+        actual.efi_start != expected->efi_start ||
+        actual.efi_sectors != expected->efi_sectors ||
+        actual.reserved_tail_sectors != expected->reserved_tail_sectors)
+        return -EINVAL;
+    return 0;
+}
+
+int ventoy_android_install_efi(
+    const ventoy_android_block_io *io,
+    const ventoy_android_partition_plan *plan,
+    const ventoy_android_efi_assets *assets,
+    bool explicitly_authorized) {
+    if (!explicitly_authorized) return -EPERM;
+    int rc = ventoy_android_validate_partition_plan(io, plan);
+    if (rc) return rc;
+    if (!io->read || !io->write || !io->flush) return -ENOSYS;
+    rc = ventoy_android_validate_efi_assets(io, plan, assets);
+    if (rc) return rc;
+    rc = check_existing_layout(io, plan);
+    if (rc) return rc;
+
+    const uint64_t start = plan->layout.efi_start;
+    const uint64_t sectors = plan->layout.efi_sectors;
+    if (sectors != VENTOY_ANDROID_EFI_SECTORS ||
+        start >= io->sector_count || sectors > io->sector_count - start)
+        return -ERANGE;
+
+    uint8_t actual[VENTOY_ANDROID_EFI_BATCH_SECTORS * 512u];
+    for (uint64_t offset = 0; offset < sectors;) {
+        if (io->cancelled && io->cancelled(io->context)) return -ECANCELED;
+        uint64_t remaining = sectors - offset;
+        uint32_t count = remaining > VENTOY_ANDROID_EFI_BATCH_SECTORS
+            ? VENTOY_ANDROID_EFI_BATCH_SECTORS : (uint32_t)remaining;
+        size_t bytes = (size_t)count * 512u;
+        size_t image_offset = (size_t)offset * 512u;
+        if (image_offset >= assets->image_size ||
+            bytes > assets->image_size - image_offset) return -ERANGE;
+        const uint8_t *expected = assets->image + image_offset;
+        rc = ventoy_android_write(io, start + offset, count, expected);
+        if (rc) return rc;
+        /* Flush completed writes even if cancellation arrived during write. */
+        rc = ventoy_android_flush(io);
+        if (rc) return rc;
+        rc = ventoy_android_read(io, start + offset, count, actual);
+        if (rc) return rc;
+        if (memcmp(actual, expected, bytes)) return -EIO;
+        offset += count;
+    }
+    if (io->cancelled && io->cancelled(io->context)) return -ECANCELED;
+    return 0;
 }
