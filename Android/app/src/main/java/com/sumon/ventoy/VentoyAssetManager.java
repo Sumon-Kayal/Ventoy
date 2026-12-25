@@ -21,10 +21,16 @@ final class VentoyAssetManager {
     private static final int CORE_END=2048;
     private static final int UUID_OFFSET=384;
     private static final int UUID_BYTES=16;
-    private final AssetManager assets;
+    /** Stream boundary: authentication and bounds checking are independent of Android I/O. */
+    @FunctionalInterface
+    interface AssetSource {
+        InputStream open(String path) throws IOException;
+    }
+
+    private final AssetSource assets;
     private final byte[] manifestDigest;
 
-    VentoyAssetManager(AssetManager assets,byte[] trustedManifestDigest) {
+    VentoyAssetManager(AssetSource assets,byte[] trustedManifestDigest) {
         this.assets=Objects.requireNonNull(assets,"assets");
         if (trustedManifestDigest==null || trustedManifestDigest.length!=32)
             throw new IllegalArgumentException("Trusted manifest SHA-256 required");
@@ -48,12 +54,17 @@ final class VentoyAssetManager {
         } catch (IOException e) {
             throw new IOException("Invalid build-time Ventoy manifest SHA-256",e);
         }
+        Objects.requireNonNull(assets,"assets");
+        return fromTrustedSource(path -> assets.open(path,AssetManager.ACCESS_STREAMING),digest);
+    }
+
+    static VentoyAssetManager fromTrustedSource(AssetSource assets,byte[] digest) throws IOException {
         VentoyAssetManager manager=new VentoyAssetManager(assets,digest);
         Properties manifest=manager.authenticatedManifest(null);
         for (String name:new String[]{"boot-mbr.img","boot-gpt.img","core-mbr.img",
                 "core-gpt.img","efi-secure.img.gz","efi-plain.img.gz"}) {
             parseDigest(manifest.getProperty(name+".sha256"));
-            try (InputStream in=assets.open(ROOT+name,AssetManager.ACCESS_STREAMING)) {
+            try (InputStream in=assets.open(ROOT+name)) {
                 if (in.read()==-1) throw new IOException("Empty Ventoy asset: "+name);
             } catch (IOException e) {
                 throw new IOException("Missing or unreadable Ventoy asset: "+name,e);
@@ -116,7 +127,7 @@ final class VentoyAssetManager {
         checkCancelled(listener);
         InputStream opened;
         try {
-            opened=assets.open(ROOT+name,AssetManager.ACCESS_STREAMING);
+            opened=assets.open(ROOT+name);
         } catch (IOException e) {
             throw new IOException("Missing or unreadable Ventoy asset: "+name,e);
         }
