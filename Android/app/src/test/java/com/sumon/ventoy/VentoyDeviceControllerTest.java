@@ -308,14 +308,18 @@ public class VentoyDeviceControllerTest {
 
     private static final class Simulation implements VentoyDeviceController.NativeDependencies {
         volatile long clock;
-        volatile boolean connected=true;
+        volatile boolean connected=true, permitted=true;
         boolean leased,opened,install;
         int executions,leases,closes,releases;
         String mode="success";
         android.hardware.usb.UsbDevice device;
         android.hardware.usb.UsbManager manager;
         public boolean available(){return true;}
-        public boolean attached(android.hardware.usb.UsbDevice d){return connected && d==device;}
+        public boolean attached(android.hardware.usb.UsbDevice d){return connected && permitted && d==device;}
+        public VentoyDeviceController.NativeFailureReason unavailableReason(android.hardware.usb.UsbDevice d){
+            return connected && !permitted?VentoyDeviceController.NativeFailureReason.PERMISSION_LOST:
+                    VentoyDeviceController.NativeFailureReason.DISCONNECTED;
+        }
         public long nowMillis(){return clock;}
         public long confirmationMillis(){return 1000;}
         public boolean awaitDecision(java.util.concurrent.CountDownLatch latch,long ms)
@@ -332,6 +336,8 @@ public class VentoyDeviceControllerTest {
         public VentoyDeviceController.NativeSession open(android.hardware.usb.UsbDevice d)
                 throws Exception {
             if(!leased || opened) throw new IllegalStateException("Invalid lease");
+            if(mode.equals("assetFailure")) throw new VentoyDeviceController.NativeOperationFailure(
+                    VentoyDeviceController.NativeFailureReason.ASSET_AUTHENTICATION,"asset authentication failed",null);
             if(mode.equals("openFailure")) throw new java.io.IOException("open failed");
             opened=true;
             return new VentoyDeviceController.NativeSession(){
@@ -339,7 +345,7 @@ public class VentoyDeviceControllerTest {
                         NativeVentoyBridge.InstallationConfiguration config,boolean secure,
                         NativeVentoyBridge.OperationListener listener) throws Exception {
                     install=config!=null;
-                    if(mode.equals("preflightFailure")) throw new java.io.IOException("preflight failed");
+                    if(mode.equals("preflightFailure") || mode.equals("suppressedCleanup")) throw new java.io.IOException("preflight failed");
                     listener.onProgress(0);
                     return new VentoyDeviceController.NativeApproval(selected,null,null,"1.0.100");
                 }
@@ -347,6 +353,7 @@ public class VentoyDeviceControllerTest {
                         NativeVentoyBridge.OperationListener listener) throws Exception {
                     executions++;
                     listener.onProgress(1);
+                    if(mode.equals("executionFailure")) throw new NativeVentoyBridge.UpdateFailure(-5,1,false,null);
                     if(mode.equals("partial")){
                         java.io.IOException cause=new java.io.IOException("simulated write failure");
                         if(install) throw new NativeVentoyBridge.InstallationFailure(-5,1,true,cause);
@@ -364,7 +371,10 @@ public class VentoyDeviceControllerTest {
                     }
                     listener.onProgress(install?6:4);
                 }
-                public void close(){opened=false;closes++;}
+                public void close() throws Exception {opened=false;closes++;
+                    if(mode.equals("cleanupFailure") || mode.equals("suppressedCleanup"))
+                        throw new java.io.IOException("simulated cleanup failed");
+                }
             };
         }
     }
@@ -381,6 +391,8 @@ public class VentoyDeviceControllerTest {
         org.robolectric.Shadows.shadowOf(sim.manager).addOrUpdateUsbDevice(sim.device,true);
         java.util.List<String> events=new java.util.ArrayList<>();
         java.util.List<Boolean> failures=new java.util.ArrayList<>();
+        java.util.List<VentoyDeviceController.NativeFailureReason> reasons=new java.util.ArrayList<>();
+        java.util.List<String> messages=new java.util.ArrayList<>();
         try(VentoyDeviceController c=new VentoyDeviceController(app,sim)){
             assertTrue(c.nativeAssetsAvailable());
             VentoyDeviceController.NativeCallback callback=new VentoyDeviceController.NativeCallback(){
@@ -393,8 +405,9 @@ public class VentoyDeviceControllerTest {
                         sim.connected=false;
                         org.robolectric.Shadows.shadowOf(sim.manager).removeUsbDevice(sim.device);
                     }
+                    if(mode.equals("permissionLoss")) sim.permitted=false;
                     if(mode.equals("timeout")) return;
-                    boolean allow=!mode.equals("reject") && sim.connected;
+                    boolean allow=!mode.equals("reject") && sim.connected && sim.permitted;
                     assertEquals(allow,c.approveNative(a,allow));
                     assertFalse(c.approveNative(a,true));
                 }
@@ -404,7 +417,10 @@ public class VentoyDeviceControllerTest {
                 }
                 public void onSuccess(){mainThread();events.add("success");}
                 public void onFailure(String message,boolean changed){
-                    mainThread();events.add("failure");failures.add(changed);
+                    mainThread();events.add("failure");failures.add(changed);messages.add(message);
+                }
+                @Override public void onFailure(VentoyDeviceController.NativeFailureReason reason,String message,boolean changed){
+                    reasons.add(reason);onFailure(message,changed);
                 }
             };
             if(install) c.prepareNativeInstall(sim.device,new NativeVentoyBridge.InstallationConfiguration(
@@ -421,7 +437,7 @@ public class VentoyDeviceControllerTest {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             assertFalse(sim.leased);assertFalse(sim.opened);
             assertEquals(1,sim.leases);assertEquals(1,sim.releases);
-            assertEquals(mode.equals("openFailure")?0:1,sim.closes);
+            assertEquals(mode.equals("openFailure") || mode.equals("assetFailure")?0:1,sim.closes);
             assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getField(c,"busy"));
             assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getField(c,"installing"));
             assertNull(org.robolectric.util.ReflectionHelpers.getField(c,"inspection"));
@@ -431,8 +447,24 @@ public class VentoyDeviceControllerTest {
                 assertEquals(java.util.Arrays.asList("PREFLIGHT","plan",install?"PARTITIONS":"EFI","COMPLETE","success"),events);
                 assertTrue(failures.isEmpty());
             } else {
-                boolean changed=mode.equals("partial") || mode.equals("disconnectExecution") || mode.equals("cancelExecution");
-                assertEquals(changed?1:0,sim.executions);
+                boolean changed=mode.equals("partial") || mode.equals("disconnectExecution") || mode.equals("cancelExecution") || mode.equals("cleanupFailure");
+                assertEquals(changed || mode.equals("executionFailure")?1:0,sim.executions);
+                String expected;
+                switch(mode){
+                    case "reject":expected="CONFIRMATION_REJECTED";break;
+                    case "timeout":expected="CONFIRMATION_EXPIRED";break;
+                    case "cancelConfirmation":expected="CANCELLED";break;
+                    case "disconnectConfirmation":expected="DISCONNECTED";break;
+                    case "permissionLoss":expected="PERMISSION_LOST";break;
+                    case "assetFailure":expected="ASSET_AUTHENTICATION";break;
+                    case "executionFailure":expected="EXECUTION";break;
+                    case "cleanupFailure":expected="CLEANUP";break;
+                    case "partial":case "disconnectExecution":case "cancelExecution":expected="PARTIAL_FAILURE";break;
+                    default:expected="PREFLIGHT";break;
+                }
+                assertEquals(java.util.Collections.singletonList(
+                        VentoyDeviceController.NativeFailureReason.valueOf(expected)),reasons);
+                if(mode.equals("suppressedCleanup")) assertTrue(messages.get(0).contains("resource cleanup also failed"));
                 assertEquals(java.util.Collections.singletonList(changed),failures);
                 assertEquals("failure",events.get(events.size()-1));
             }
@@ -453,5 +485,10 @@ public class VentoyDeviceControllerTest {
     }
     @Test public void simulatedResourceAcquisitionFailures() throws Exception {
         simulatedCase("openFailure",false);simulatedCase("preflightFailure",false);
+    }
+
+    @Test public void simulatedTypedAssetPermissionExecutionAndCleanupFailures() throws Exception {
+        for(String mode:new String[]{"assetFailure","permissionLoss","executionFailure",
+                "cleanupFailure","suppressedCleanup"}) simulatedCase(mode,false);
     }
 }
