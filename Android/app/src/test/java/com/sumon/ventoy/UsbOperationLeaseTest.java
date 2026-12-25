@@ -6,18 +6,30 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class UsbOperationLeaseTest {
+    private static void awaitWaiting(Thread thread) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (thread.getState() != Thread.State.WAITING) {
+            if (System.nanoTime() - deadline >= 0 || !thread.isAlive())
+                throw new AssertionError("Waiter did not block");
+            Thread.sleep(1);
+        }
+    }
+
     @Test public void secondOwnerWaitsForRelease() throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         CountDownLatch started = new CountDownLatch(1);
+        AtomicReference<Thread> worker = new AtomicReference<>();
         try {
             Future<Boolean> result;
             try (UsbOperationLease first = new UsbOperationLease()) {
                 result = executor.submit(() -> {
+                    worker.set(Thread.currentThread());
                     started.countDown();
                     try (UsbOperationLease second = new UsbOperationLease()) { return true; }
                 });
                 assertTrue(started.await(5, TimeUnit.SECONDS));
-                assertThrows(TimeoutException.class, () -> result.get(100, TimeUnit.MILLISECONDS));
+                awaitWaiting(worker.get());
+                assertFalse(result.isDone());
             }
             assertTrue(result.get(5, TimeUnit.SECONDS));
         } finally { executor.shutdownNow(); }
@@ -40,6 +52,7 @@ public class UsbOperationLeaseTest {
             waiter.start();
             try {
                 assertTrue(started.await(5, TimeUnit.SECONDS));
+                awaitWaiting(waiter);
                 waiter.interrupt();
                 waiter.join(5000);
                 assertFalse(waiter.isAlive());
