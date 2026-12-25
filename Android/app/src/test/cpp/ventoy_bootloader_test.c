@@ -7,7 +7,7 @@
 #define SECTORS UINT64_C(131072)
 typedef struct {
     uint8_t head[2048][512], tail[33][512];
-    uint64_t order[16];
+    uint64_t order[128];
     unsigned writes, flushes, fail_write, fail_flush, cancel_after;
     bool corrupt;
 } fixture;
@@ -55,6 +55,7 @@ static ventoy_android_block_io io = {
     .cancelled = cancelled
 };
 static uint8_t mbr[512], core[33 * 512];
+static uint8_t full_core[2048 * 512];
 static ventoy_android_boot_assets assets;
 static ventoy_android_partition_plan plan;
 static void setup(ventoy_android_partition_style style) {
@@ -171,7 +172,94 @@ static void failures(void) {
     assert(install(true) == -ENOSYS && !f.writes);
     io.flush = flush_disk;
 }
+static ventoy_android_boot_identity identity;
+static void identity_setup(ventoy_android_partition_style style) {
+    setup(style);
+    memset(full_core, 0x3c, sizeof full_core);
+    assets.core_image = full_core;
+    assets.core_image_size = (2048 - assets.core_start_sector) * 512;
+    memset(mbr + 384, 0, 16);
+    memset(f.head[0] + 384, 0x71, 16);
+    if (style == VENTOY_ANDROID_GPT) {
+        mbr[92] = 0x22;
+        full_core[500] = 0x23;
+    }
+    identity = (ventoy_android_boot_identity){.policy = VENTOY_ANDROID_BOOT_UUID_INSTALL};
+    memset(identity.disk_uuid, 0x82, sizeof identity.disk_uuid);
+}
+static int identified_install(bool authorized) {
+    return ventoy_android_install_bootloader_with_identity(&io, &plan, &assets,
+                                                            &identity, authorized);
+}
+static void identity_success(ventoy_android_partition_style style, bool preserve) {
+    identity_setup(style);
+    uint8_t expected[440], metadata[72], gpt[33][512], tail[33][512];
+    memcpy(expected, mbr, sizeof expected);
+    memcpy(metadata, f.head[0] + 440, sizeof metadata);
+    memcpy(gpt, f.head + 1, sizeof gpt);
+    memcpy(tail, f.tail, sizeof tail);
+    if (preserve) {
+        identity.policy = VENTOY_ANDROID_BOOT_UUID_PRESERVE;
+        memset(identity.disk_uuid, 0, sizeof identity.disk_uuid);
+        memcpy(expected + 384, f.head[0] + 384, 16);
+    } else memcpy(expected + 384, identity.disk_uuid, 16);
+    assert(ventoy_android_validate_boot_assets_with_identity(&io, &plan, &assets,
+                                                              &identity) == 0);
+    assert(identified_install(false) == -EPERM && !f.writes);
+    assert(identified_install(true) == 0);
+    assert(f.writes == (assets.core_image_size / 512 + 31) / 32 + 1);
+    assert(f.flushes == f.writes && f.order[f.writes - 1] == 0);
+    assert(!memcmp(f.head[0], expected, sizeof expected));
+    assert(!memcmp(f.head[0] + 440, metadata, sizeof metadata));
+    assert(!memcmp(f.head + assets.core_start_sector, full_core, assets.core_image_size));
+    assert(!memcmp(f.tail, tail, sizeof tail));
+    if (style == VENTOY_ANDROID_GPT)
+        assert(!memcmp(f.head + 1, gpt, sizeof gpt));
+}
+static void identity_invalid(void) {
+    identity_setup(VENTOY_ANDROID_GPT);
+    identity.policy = (ventoy_android_boot_uuid_policy)99;
+    assert(identified_install(true) != 0 && !f.writes);
+    identity.policy = VENTOY_ANDROID_BOOT_UUID_INSTALL;
+    memset(identity.disk_uuid, 0, sizeof identity.disk_uuid);
+    assert(identified_install(true) != 0 && !f.writes);
+    identity.disk_uuid[0] = 1;
+    mbr[92] = 0;
+    assert(identified_install(true) != 0 && !f.writes);
+    mbr[92] = 0x22;
+    full_core[500] = 0;
+    assert(identified_install(true) != 0 && !f.writes);
+    full_core[500] = 0x23;
+    assets.core_start_sector = 35;
+    assert(identified_install(true) != 0 && !f.writes);
+    assets.core_start_sector = 34;
+    assets.core_image_size += 512;
+    assert(identified_install(true) != 0 && !f.writes);
+    identity_setup(VENTOY_ANDROID_MBR);
+    assets.core_start_sector = 2;
+    assets.core_image_size -= 512;
+    assert(identified_install(true) != 0 && !f.writes);
+}
+static void identity_failures(void) {
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        identity_setup(VENTOY_ANDROID_GPT);
+        uint8_t old[512];
+        memcpy(old, f.head[0], sizeof old);
+        if (mode == 0) f.fail_write = 2;
+        if (mode == 1) f.fail_flush = 1;
+        if (mode == 2) f.corrupt = true;
+        if (mode == 3) f.cancel_after = 1;
+        assert(identified_install(true) == (mode == 3 ? -ECANCELED : -EIO));
+        assert(!memcmp(old, f.head[0], sizeof old));
+    }
+}
 int main(void) {
+    identity_success(VENTOY_ANDROID_MBR, false);
+    identity_success(VENTOY_ANDROID_GPT, false);
+    identity_success(VENTOY_ANDROID_MBR, true);
+    identity_success(VENTOY_ANDROID_GPT, true);
+    identity_invalid();
+    identity_failures();
     valid_install(VENTOY_ANDROID_MBR);
     valid_install(VENTOY_ANDROID_GPT);
     invalid_assets();
