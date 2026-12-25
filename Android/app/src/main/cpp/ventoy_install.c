@@ -178,3 +178,63 @@ done:
     if (result) *result = state;
     return rc;
 }
+
+/* Bootloader installation replaces only the first 440 MBR bytes.
+ * Disk signature and partition metadata are not part of the template. */
+static int verify_bootloader(const ventoy_android_block_io *io,
+                             const ventoy_android_boot_assets *assets) {
+    uint8_t actual[32u * 512u];
+    int rc = ventoy_android_read(io, 0, 1, actual);
+    if (rc) return rc;
+    if (memcmp(actual, assets->mbr_template, 440)) return -EIO;
+    if (actual[510] != 0x55 || actual[511] != 0xaa) return -EIO;
+    const uint64_t sectors = assets->core_image_size / 512u;
+    for (uint64_t offset = 0; offset < sectors;) {
+        rc = check_cancelled(io);
+        if (rc) return rc;
+        uint64_t remaining = sectors - offset;
+        uint32_t count = remaining > 32u ? 32u : (uint32_t)remaining;
+        rc = ventoy_android_read(io, assets->core_start_sector + offset,
+                                 count, actual);
+        if (rc) return rc;
+        if (memcmp(actual, assets->core_image + (size_t)offset * 512u,
+                   (size_t)count * 512u)) return -EIO;
+        offset += count;
+    }
+    return check_cancelled(io);
+}
+
+int ventoy_android_verify_installation(
+    const ventoy_android_block_io *io,
+    const ventoy_android_install_options *options,
+    const ventoy_android_install_plan *plan) {
+    if (!io || !options || !plan) return -EINVAL;
+    if (!io->read) return -ENOSYS;
+    ventoy_android_install_plan current = {0};
+    int rc = plan_installation(io, options, &current);
+    if (rc) return rc;
+    if (!same_plan(plan, &current)) return -EINVAL;
+
+    ventoy_android_disk_layout actual;
+    rc = ventoy_android_inspect_layout(io, &actual);
+    if (rc) return rc;
+    const ventoy_android_disk_layout *expected = &current.partitions.layout;
+    if (actual.style != expected->style ||
+        actual.data_start != expected->data_start ||
+        actual.data_sectors != expected->data_sectors ||
+        actual.efi_start != expected->efi_start ||
+        actual.efi_sectors != expected->efi_sectors ||
+        actual.reserved_tail_sectors != expected->reserved_tail_sectors)
+        return -EIO;
+    rc = check_cancelled(io);
+    if (rc) return rc;
+    rc = ventoy_android_verify_exfat(io, &current.partitions, &options->format);
+    if (rc) return rc;
+    rc = check_cancelled(io);
+    if (rc) return rc;
+    rc = ventoy_android_verify_efi(io, &current.partitions, &options->efi);
+    if (rc) return rc;
+    rc = check_cancelled(io);
+    if (rc) return rc;
+    return verify_bootloader(io, &options->boot);
+}
