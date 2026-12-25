@@ -99,16 +99,35 @@ static bool valid_version(const char *v) {
     return false;
 }
 
-/* Accept only supported two-partition layouts; do not infer type from
- * Secure Boot configuration. Extra partitions could overlap update areas. */
+static uint32_t update_le32(const uint8_t *p) {
+    return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
+}
+static uint64_t update_le64(const uint8_t *p) {
+    return update_le32(p)|((uint64_t)update_le32(p+4)<<32);
+}
+/* Extra partitions are permitted only in the reserved tail, disjoint
+ * from each other and all Ventoy update write regions. */
 static int read_partition_type(const ventoy_android_block_io *io,
     const ventoy_android_disk_layout *layout,bool *esp) {
     uint8_t sector[512];
     int rc=ventoy_android_read(io,0,1,sector);
     if (rc) return rc;
+    uint64_t tail=layout->efi_start+layout->efi_sectors;
+    uint64_t limit=io->sector_count-(layout->style==VENTOY_ANDROID_GPT?33:0);
+    uint64_t starts[126], ends[126];
+    unsigned used=0;
     if (layout->style==VENTOY_ANDROID_MBR) {
-        if (sector[450]!=0x07 || (sector[466]!=0xef && sector[466]!=0x0e) ||
-            sector[482] || sector[498]) return -EINVAL;
+        if (sector[450]!=0x07 || (sector[466]!=0xef && sector[466]!=0x0e) ) return -EINVAL;
+        for(unsigned j=2;j<4;++j) {
+            const uint8_t *p=sector+446+j*16;
+            if(!p[4]) continue;
+            if(p[4]==0x05 || p[4]==0x0f || p[4]==0x85 || p[4]==0xee) return -EINVAL;
+            uint64_t start=update_le32(p+8), count=update_le32(p+12);
+            if(!count || start<tail || start>=limit || count>limit-start) return -EINVAL;
+            for(unsigned k=0;k<used;++k)
+                if(start<ends[k] && starts[k]<start+count) return -EINVAL;
+            starts[used]=start; ends[used++]=start+count;
+        }
         *esp=sector[466]==0xef;
         return 0;
     }
@@ -126,8 +145,15 @@ static int read_partition_type(const ventoy_android_block_io *io,
             *esp=!memcmp(sector+128,efi,16);
             if (!*esp && memcmp(sector+128,basic,16)) return -EINVAL;
         }
-        for (unsigned j=i?0:2;j<4;++j)
-            if (memcmp(sector+j*128,zero,16)) return -EINVAL;
+        for (unsigned j=i?0:2;j<4;++j) {
+            const uint8_t *p=sector+j*128;
+            if(!memcmp(p,zero,16)) continue;
+            uint64_t start=update_le64(p+32), end=update_le64(p+40);
+            if(start<tail || start>=limit || end<start || end>=limit) return -EINVAL;
+            for(unsigned k=0;k<used;++k)
+                if(start<ends[k] && starts[k]<=end) return -EINVAL;
+            starts[used]=start; ends[used++]=end+1;
+        }
     }
     return 0;
 }
