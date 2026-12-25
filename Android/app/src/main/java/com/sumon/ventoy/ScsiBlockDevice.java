@@ -193,6 +193,9 @@ public final class ScsiBlockDevice {
                 }
                 int bytes = chunk * blockSize;
                 byte[] payload = java.util.Arrays.copyOfRange(source, offset, offset + bytes);
+                if (Thread.currentThread().isInterrupted())
+                    throw new IOException("Write cancelled at LBA " + first
+                            + "; disk contents may have changed");
                 try {
                     writer.writeCommand(cdb.array(), payload);
                 } catch (IOException failure) {
