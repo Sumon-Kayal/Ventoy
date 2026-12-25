@@ -41,7 +41,10 @@ The expected debug APK location is `app/build/outputs/apk/debug/app-debug.apk`. 
 | Path | Purpose |
 | --- | --- |
 | `app/src/main/java/com/sumon/ventoy/` | Android application and USB inspection code |
-| `app/src/main/cpp/` | JNI USB endpoint recovery and CMake configuration |
+| `app/src/main/cpp/` | Native block I/O, disk inspection, partitioning, formatting, EFI, bootloader and installation/update engines |
+| `scripts/prepare-ventoy-assets.py` | Package authenticated native assets from upstream reference images |
+| `scripts/generate-ventoy-reference-images.sh` | Generate reference images in an isolated disposable Linux VM |
+| `scripts/test-prepare-ventoy-assets.py` | Asset packaging regression tests |
 | `app/src/test/` | Host JVM and Android regression tests |
 | `app/src/main/res/` | Resources, themes and launcher icons |
 | `app/src/main/AndroidManifest.xml` | Application and USB host declarations |
@@ -57,7 +60,59 @@ The expected debug APK location is `app/build/outputs/apk/debug/app-debug.apk`. 
 
 The application implements USB mass-storage discovery, permission handling, BOT transport, SCSI block access, REQUEST SENSE diagnostics, MBR/GPT inspection, heuristic Ventoy detection, settings and installation dialog previews. GET MAX LUN discovers logical units, but production commands remain restricted to LUN 0. The optional JNI backend uses usbfs endpoint recovery to reset host and device endpoint state; unsuccessful recovery closes the transport. Failed writes are not automatically replayed. The confirmation action is preview-only. Cancellation checks occur between verified EFI write batches and other installation stages. Physical USB qualification remains pending.
 
-Public installation and update operations remain disabled. Experimental internal code implements SCSI block writes with read-back verification, MBR/GPT metadata, Ventoy boot-region generation, exFAT formatting and EFI image installation. These routines can modify or erase disk contents when invoked by authorized engineering callers; they are not exposed as public installation actions. Native USB recovery is integrated; this is not a complete port of the upstream native Ventoy engine. The update engine, physical USB validation and end-to-end boot compatibility validation remain incomplete. Disk-image tests and optional automated QEMU menu checks do not establish production readiness. The current project must not be treated as a working Ventoy installer.
+Public installation and update operations remain disabled. Native installation and update engines are implemented in development source, but their compilation, integration, physical USB behavior and boot compatibility have not been established for the current branch. This is an independent Android implementation of Ventoy disk operations, not a drop-in build of the desktop installer.
+
+## Native architecture
+
+| Layer | Responsibility |
+| --- | --- |
+| USB BOT/SCSI and JNI block I/O | Bounded sector reads/writes, flush, cancellation and transport recovery |
+| Native disk and FAT inspection | MBR/GPT geometry, EFI file markers, installed version and Secure Boot configuration |
+| Partition engine | MBR/GPT layout planning and metadata writing, including GPT backup metadata |
+| exFAT engine | Data partition formatting and metadata verification |
+| EFI engine | Image digest and FAT structure validation, bounded writes and read-back verification |
+| Bootloader engine | Scheme-specific bootstrap and core placement, disk identity handling |
+| Installation engine | Preflight, partitioning, formatting, EFI and bootloader writes, verification |
+| Update engine | Existing installation preflight, EFI and bootloader updates, verification |
+| Java bridge and controller | Plan binding, exclusive transport lease, cancellation, approval and typed failures |
+| Android UI | Inspection, read-only preflight and localized confirmation |
+
+The identity-aware bootloader path uses the Ventoy disk UUID at byte offset 384 of sector zero. Installation generates a fresh nonzero UUID; update preserves the existing UUID and partition metadata. The intended core region ends at LBA 2048, starting at LBA 1 for MBR or LBA 34 for GPT. The data partition starts at LBA 2048; the EFI partition is 32 MiB. GPT reserves space for backup metadata. Update is intended to leave the data partition and reserved tail untouched. These are implementation contracts, not verified hardware guarantees.
+
+## Trusted native assets
+
+The native asset manager expects a manifest and six files under `app/src/main/assets/ventoy/`:
+
+- `manifest.properties` (authenticated by an independently trusted SHA-256).
+- `boot-mbr.img` and `boot-gpt.img`.
+- `core-mbr.img` and `core-gpt.img`.
+- `efi-secure.img.gz` and `efi-plain.img.gz`.
+
+Use the reference-image generator only inside a disposable Linux VM with the required upstream release and loop-device tooling. Review the script and its command-line usage before running it; it invokes privileged disk operations. The Python packager extracts normalized boot assets, checks scheme-specific geometry and patches, verifies EFI markers, and emits deterministic compressed images and a manifest. Independently authenticate the upstream release before generating references, and review the resulting manifest digest before trusting it.
+
+Supply the trusted manifest digest using Gradle property `ventoyManifestSha256` or environment variable `VENTOY_MANIFEST_SHA256`. For example, with an independently verified digest in the environment:
+
+```sh
+./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
+```
+
+The Gradle verifier checks the manifest digest, required files, asset digests and bounded decompressed EFI size/digest. Runtime preparation independently authenticates the manifest and selected assets. An empty trust anchor permits a debug build only when native assets are absent; release builds require trusted assets. Do not treat the presence of assets or a successful build as authorization to write disks.
+
+## Read-only native operation workflow
+
+1. Connect a compatible USB OTG device, select it and inspect its capacity and installation metadata.
+2. If trusted native assets are available, choose native installation or update preflight. Update also requires identified installation metadata.
+3. Select the target Secure Boot configuration; installation additionally selects MBR/GPT and reserved space in MiB.
+4. Review the bound device, capacity, disk UUID, partition geometry, versions and safety warnings.
+5. Complete the review or cancel. Neither action authorizes writes in the public application.
+
+The controller retains an exclusive lease and the same transport across preflight and a bounded confirmation window. Approval is single-use. Cancellation, expiration, disconnection, permission loss, asset authentication, preflight, execution and cleanup failures are classified separately. Partial failures carry a disk-modification warning. Activity lifecycle and operation-generation checks suppress stale UI callbacks. The production execution gate remains disabled independently of the UI.
+
+## Regression and release qualification
+
+Development tests cover native block I/O, disk inspection, FAT access, partition planning/writing, exFAT metadata, EFI verification, bootloader identity, installation and update paths, asset packaging, Java bridge, controller simulation and UI resources/lifecycle. Native C tests use synthetic disk fixtures; Robolectric tests simulate Android state. These tests have been added but the current branch has not yet been verified by a complete successful run.
+
+Before enabling public writes, require successful compilation, native and JVM regression runs, lint and security analysis, authenticated asset generation, independent disk-image verification, BIOS/UEFI boot checks, actual ISO boot testing, and physical USB qualification including interruption and recovery scenarios. See [USB testing](USB_TESTING.md). No automatic rollback or recovery of overwritten data is promised.
 
 ## Continuous integration
 
