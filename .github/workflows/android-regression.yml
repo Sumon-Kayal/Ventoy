@@ -76,6 +76,24 @@ jobs:
           PY
           test -x gradlew
           bash -n gradlew
+      - name: Verify Python 3 and asset preparation script syntax
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -c 'import sys, gzip, hashlib, lzma, unittest; assert sys.version_info >= (3, 10)'
+          python3 -m py_compile scripts/prepare-ventoy-assets.py scripts/test-prepare-ventoy-assets.py
+          bash -n scripts/generate-ventoy-reference-images.sh
+
+      - name: Run unprivileged Ventoy asset preparation regressions
+        working-directory: Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          python3 -m unittest discover -s scripts -p 'test-prepare-ventoy-assets.py' -v
+
       - name: Run native block I/O regression tests
         working-directory: Android
         shell: bash
