@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "ventoy_bootloader.h"
+#include <errno.h>
+#include <string.h>
+
+int ventoy_android_validate_boot_assets(
+    const ventoy_android_block_io *io,
+    const ventoy_android_partition_plan *plan,
+    const ventoy_android_boot_assets *assets) {
+    int rc = ventoy_android_validate_partition_plan(io, plan);
+    if (rc) return rc;
+    if (!assets || !assets->mbr_template || !assets->core_image ||
+        assets->mbr_template_size != 512 || !assets->core_image_size ||
+        assets->core_image_size % 512) return -EINVAL;
+    if (assets->mbr_template[510] != 0x55 ||
+        assets->mbr_template[511] != 0xaa) return -EINVAL;
+    uint64_t start = assets->core_start_sector;
+    uint64_t count = assets->core_image_size / 512;
+    uint64_t minimum = plan->layout.style == VENTOY_ANDROID_GPT ? 34 : 1;
+    /* Conservatively protect the entire final eight sectors before data. */
+    const uint64_t limit = 2040;
+    if (start < minimum || start >= limit || count > limit - start ||
+        start >= plan->layout.data_start ||
+        count > plan->layout.data_start - start) return -ERANGE;
+    return 0;
+}
+
+static bool same_layout(const ventoy_android_disk_layout *a,
+                        const ventoy_android_disk_layout *b) {
+    return a->style == b->style &&
+        a->data_start == b->data_start &&
+        a->data_sectors == b->data_sectors &&
+        a->efi_start == b->efi_start &&
+        a->efi_sectors == b->efi_sectors &&
+        a->reserved_tail_sectors == b->reserved_tail_sectors;
+}
+
+static int write_verified(const ventoy_android_block_io *io, uint64_t start,
+                          uint32_t count, const uint8_t *data) {
+    int rc = ventoy_android_write(io, start, count, data);
+    if (rc) return rc;
+    rc = ventoy_android_flush(io);
+    if (rc) return rc;
+    uint8_t actual[512];
+    for (uint32_t i = 0; i < count; ++i) {
+        rc = ventoy_android_read(io, start + i, 1, actual);
+        if (rc) return rc;
+        if (memcmp(actual, data + (size_t)i * 512, sizeof actual))
+            return -EIO;
+    }
+    return 0;
+}
+
+int ventoy_android_install_bootloader(
+    const ventoy_android_block_io *io,
+    const ventoy_android_partition_plan *plan,
+    const ventoy_android_boot_assets *assets,
+    bool explicitly_authorized) {
+    if (!explicitly_authorized) return -EPERM;
+    int rc = ventoy_android_validate_boot_assets(io, plan, assets);
+    if (rc) return rc;
+    if (!io->read || !io->write || !io->flush) return -ENOSYS;
+    ventoy_android_disk_layout actual;
+    rc = ventoy_android_inspect_layout(io, &actual);
+    if (rc) return rc;
+    if (!same_layout(&actual, &plan->layout)) return -EINVAL;
+
+    uint8_t mbr[512], current[512];
+    rc = ventoy_android_read(io, 0, 1, mbr);
+    if (rc) return rc;
+    if (mbr[510] != 0x55 || mbr[511] != 0xaa) return -EINVAL;
+    memcpy(mbr, assets->mbr_template, 440);
+
+    /* Write bounded batches, publishing bootstrap code only after the
+     * entire core image has been flushed and verified. */
+    uint64_t remaining = assets->core_image_size / 512;
+    uint64_t lba = assets->core_start_sector;
+    const uint8_t *data = assets->core_image;
+    while (remaining) {
+        uint32_t count = remaining > 32 ? 32 : (uint32_t)remaining;
+        rc = write_verified(io, lba, count, data);
+        if (rc) return rc;
+        lba += count;
+        remaining -= count;
+        data += (size_t)count * 512;
+    }
+
+    /* Recheck preserved MBR fields before publishing the new bootstrap. */
+    rc = ventoy_android_read(io, 0, 1, current);
+    if (rc) return rc;
+    if (memcmp(current + 440, mbr + 440, 72)) return -EIO;
+    return write_verified(io, 0, 1, mbr);
+}
