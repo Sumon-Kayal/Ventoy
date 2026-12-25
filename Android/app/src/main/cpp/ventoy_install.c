@@ -246,6 +246,19 @@ static int verify_installation(
         actual.efi_sectors != expected->efi_sectors ||
         actual.reserved_tail_sectors != expected->reserved_tail_sectors)
         return -EIO;
+    if (actual.style == VENTOY_ANDROID_GPT) {
+        /* The inspector already validates both GPT copies and their CRCs.
+         * Compare the canonical primary identifiers to the requested ones. */
+        uint8_t header[512], entries[512];
+        rc = ventoy_android_read(io, 1, 1, header);
+        if (rc) return rc;
+        rc = ventoy_android_read(io, 2, 1, entries);
+        if (rc) return rc;
+        if (memcmp(header + 56, options->disk_guid, 16) ||
+            memcmp(entries + 16, options->data_guid, 16) ||
+            memcmp(entries + 128 + 16, options->efi_guid, 16))
+            return -EIO;
+    }
     rc = check_cancelled(io);
     if (rc) return rc;
     rc = ventoy_android_verify_exfat(io, &current.partitions, &options->format);
