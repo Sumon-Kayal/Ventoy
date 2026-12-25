@@ -17,7 +17,10 @@ import java.util.zip.GZIPInputStream;
 final class VentoyAssetManager {
     private static final String ROOT="ventoy/";
     private static final int EFI_BYTES=32*1024*1024;
-    private static final int CORE_MAX=2040*512;
+    private static final int SECTOR_BYTES=512;
+    private static final int CORE_END=2048;
+    private static final int UUID_OFFSET=384;
+    private static final int UUID_BYTES=16;
     private final AssetManager assets;
     private final byte[] manifestDigest;
 
@@ -105,7 +108,9 @@ final class VentoyAssetManager {
     /** Manifest format 1: fixed filenames, per-file SHA-256 and core LBA.
      * Release tooling must prepare scheme-specific core images and EFI variants
      * using upstream-compatible transformations before packaging. EFI gzip
-     * containers are bounded and authenticated before decompression. */
+     * containers are bounded and authenticated before decompression.
+     * Bootstrap templates must have a zeroed reference UUID; the native
+     * engine injects or preserves the actual disk identity at execution. */
     PreparedAssets prepare(NativeVentoyBridge.PartitionStyle style,boolean secureBoot,
             NativeVentoyBridge.OperationListener listener) throws IOException {
         Objects.requireNonNull(style,"style");
@@ -126,13 +131,22 @@ final class VentoyAssetManager {
         String mbrName="boot-"+scheme+".img";
         String coreName="core-"+scheme+".img";
         String efiName="efi-"+mode+".img.gz";
-        long start=number(p,coreName+".lba",style==NativeVentoyBridge.PartitionStyle.GPT?34:1,2039);
-        byte[] mbr=read(mbrName,512,listener);
-        byte[] core=read(coreName,CORE_MAX,listener);
+        boolean gpt=style==NativeVentoyBridge.PartitionStyle.GPT;
+        int expectedStart=gpt?34:1;
+        long start=number(p,coreName+".lba",expectedStart,expectedStart);
+        int coreMax=(CORE_END-expectedStart)*SECTOR_BYTES;
+        byte[] mbr=read(mbrName,SECTOR_BYTES,listener);
+        byte[] core=read(coreName,coreMax,listener);
         verify(mbr,parseDigest(p.getProperty(mbrName+".sha256")),listener);
         verify(core,parseDigest(p.getProperty(coreName+".sha256")),listener);
-        if(mbr.length!=512 || core.length==0 || core.length%512!=0 || core.length/512>2040-start)
-            throw new IOException("Invalid boot asset geometry");
+        if(mbr.length!=SECTOR_BYTES || core.length==0 ||
+                core.length%SECTOR_BYTES!=0 || core.length/SECTOR_BYTES>CORE_END-start ||
+                mbr[510]!=0x55 || mbr[511]!=(byte)0xaa)
+            throw new IOException("Invalid boot asset geometry or signature");
+        for(int i=UUID_OFFSET;i<UUID_OFFSET+UUID_BYTES;i++)
+            if(mbr[i]!=0) throw new IOException("Reference boot UUID must be normalized");
+        if(gpt && (mbr[92]!=0x22 || core[17908-34*SECTOR_BYTES]!=0x23))
+            throw new IOException("Invalid GPT bootloader patches");
         byte[] compressed=read(efiName,EFI_BYTES+65536,listener);
         verify(compressed,parseDigest(p.getProperty(efiName+".sha256")),listener);
         byte[] efi;
