@@ -431,3 +431,155 @@ Java_com_sumon_ventoy_NativeVentoyBridge_installNative(
     return installation_call(env,device,listener,config,label,mbr,core,efi,digest,guids,
                              plan,result,true,authorized==JNI_TRUE);
 }
+
+#include "ventoy_update.h"
+
+typedef struct {
+    ventoy_android_update_options options;
+    uint8_t *mbr,*core,*efi;
+} update_assets;
+
+static int decode_update(JNIEnv *env,jstring version,jlong core_start,jint secure,
+    jbyteArray mbr,jbyteArray core,jbyteArray efi,jbyteArray digest,update_assets *a) {
+    if (!version || core_start<0 || (secure!=0 && secure!=1) ||
+        !digest || (*env)->GetArrayLength(env,digest)!=32) return -EINVAL;
+    jsize n=(*env)->GetStringUTFLength(env,version);
+    if (n<=0 || n>=VENTOY_ANDROID_VERSION_CAPACITY) return -EINVAL;
+    const char *v=(*env)->GetStringUTFChars(env,version,NULL);
+    if (!v) return -ENOMEM;
+    memcpy(a->options.target_version,v,(size_t)n);
+    a->options.target_version[n]=0;
+    (*env)->ReleaseStringUTFChars(env,version,v);
+    a->options.boot.core_start_sector=(uint64_t)core_start;
+    a->options.efi.secure_boot=(ventoy_android_efi_secure_boot)secure;
+    (*env)->GetByteArrayRegion(env,digest,0,32,(jbyte *)a->options.efi.expected_sha256);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    int rc=copy_asset(env,mbr,512,512,&a->mbr,&a->options.boot.mbr_template_size);
+    if (rc) return rc;
+    a->options.boot.mbr_template=a->mbr;
+    rc=copy_asset(env,core,512,2040u*512u,&a->core,&a->options.boot.core_image_size);
+    if (rc) return rc;
+    a->options.boot.core_image=a->core;
+    rc=copy_asset(env,efi,VENTOY_ANDROID_EFI_IMAGE_BYTES,VENTOY_ANDROID_EFI_IMAGE_BYTES,
+                  &a->efi,&a->options.efi.image_size);
+    a->options.efi.image=a->efi;
+    return rc;
+}
+#define UPDATE_PLAN_FIELDS 12
+static void encode_update_plan(const ventoy_android_update_plan *p,jlong v[UPDATE_PLAN_FIELDS]) {
+    const ventoy_android_disk_layout *d=&p->partitions.layout;
+    const jlong fields[UPDATE_PLAN_FIELDS]={
+        (jlong)p->partitions.disk_sectors,d->style,p->partitions.efi_system_type,
+        (jlong)d->data_start,(jlong)d->data_sectors,(jlong)d->efi_start,
+        (jlong)d->efi_sectors,(jlong)d->reserved_tail_sectors,
+        p->installed.secure_boot,p->target_secure_boot,1,0};
+    memcpy(v,fields,sizeof fields);
+}
+static void update_progress(void *opaque,ventoy_android_update_stage stage) {
+    install_context *c=opaque;
+    if (!c->listener || c->failure) return;
+    JNIEnv *env=c->base.env;
+    (*env)->CallVoidMethod(env,c->listener,c->progress,(jint)stage);
+    (void)capture_failure(c,0);
+}
+static int compare_java_version(JNIEnv *env,jobjectArray versions,jsize index,const char *expected) {
+    jstring s=(jstring)(*env)->GetObjectArrayElement(env,versions,index);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    if (!s) return -EINVAL;
+    const char *v=(*env)->GetStringUTFChars(env,s,NULL);
+    int rc=v?(strcmp(v,expected)?-EINVAL:0):-ENOMEM;
+    if (v) (*env)->ReleaseStringUTFChars(env,s,v);
+    (*env)->DeleteLocalRef(env,s);
+    return rc;
+}
+/* Internal contract: long[12] geometry/configuration, String[2] installed
+ * and target versions, byte[32] target digest. Preflight fills outputs;
+ * execution compares them against a fresh plan. Caller must maintain
+ * exclusive device access and immutable approved assets between calls.
+ * result int[3]: stage, errno, mutation attempted. */
+static jint update_call(JNIEnv *env,jobject device,jobject listener,jstring version,
+    jlong core_start,jint secure,jbyteArray mbr,jbyteArray core,jbyteArray efi,
+    jbyteArray digest,jlongArray plan_array,jobjectArray versions,jbyteArray plan_digest,
+    jintArray result_array,bool execute,bool authorized) {
+    if (execute && !authorized) return -EPERM;
+    if (!plan_array || !versions || !plan_digest ||
+        (*env)->GetArrayLength(env,plan_array)!=UPDATE_PLAN_FIELDS ||
+        (*env)->GetArrayLength(env,versions)!=2 ||
+        (*env)->GetArrayLength(env,plan_digest)!=32 ||
+        (execute && (!result_array || (*env)->GetArrayLength(env,result_array)!=3)))
+        return -EINVAL;
+    install_context ctx={0};
+    update_assets assets={0};
+    ventoy_android_block_io io;
+    ventoy_android_update_plan plan;
+    ventoy_android_update_result result={.stage=VENTOY_ANDROID_UPDATE_PREFLIGHT};
+    int rc=init_install_io(env,device,listener,&ctx,&io);
+    if (rc) goto cleanup;
+    rc=decode_update(env,version,core_start,secure,mbr,core,efi,digest,&assets);
+    if (rc) goto cleanup;
+    rc=ventoy_android_preflight_update(&io,&assets.options,&plan);
+    if (rc) goto cleanup;
+    jlong actual[UPDATE_PLAN_FIELDS];
+    encode_update_plan(&plan,actual);
+    if (!execute) {
+        jstring installed=(*env)->NewStringUTF(env,plan.installed.version);
+        if (!installed) {rc=-ENOMEM;goto cleanup;}
+        jstring target=(*env)->NewStringUTF(env,plan.target_version);
+        if (!target) {(*env)->DeleteLocalRef(env,installed);rc=-ENOMEM;goto cleanup;}
+        (*env)->SetLongArrayRegion(env,plan_array,0,UPDATE_PLAN_FIELDS,actual);
+        if (!(*env)->ExceptionCheck(env))
+            (*env)->SetObjectArrayElement(env,versions,0,installed);
+        if (!(*env)->ExceptionCheck(env))
+            (*env)->SetObjectArrayElement(env,versions,1,target);
+        if (!(*env)->ExceptionCheck(env))
+            (*env)->SetByteArrayRegion(env,plan_digest,0,32,(const jbyte *)plan.target_efi_sha256);
+        (*env)->DeleteLocalRef(env,installed);
+        (*env)->DeleteLocalRef(env,target);
+        if ((*env)->ExceptionCheck(env)) rc=-EIO;
+        goto cleanup;
+    }
+    jlong supplied[UPDATE_PLAN_FIELDS];
+    uint8_t supplied_digest[32];
+    (*env)->GetLongArrayRegion(env,plan_array,0,UPDATE_PLAN_FIELDS,supplied);
+    if ((*env)->ExceptionCheck(env)) {rc=-EIO;goto cleanup;}
+    (*env)->GetByteArrayRegion(env,plan_digest,0,32,(jbyte *)supplied_digest);
+    if ((*env)->ExceptionCheck(env)) {rc=-EIO;goto cleanup;}
+    if (memcmp(actual,supplied,sizeof actual) ||
+        memcmp(supplied_digest,plan.target_efi_sha256,32)) {rc=-EINVAL;goto cleanup;}
+    rc=compare_java_version(env,versions,0,plan.installed.version);
+    if (rc) goto cleanup;
+    rc=compare_java_version(env,versions,1,plan.target_version);
+    if (rc) goto cleanup;
+    rc=ventoy_android_update(&io,&assets.options,&plan,true,update_progress,&ctx,&result);
+cleanup:
+    free(assets.mbr);free(assets.core);free(assets.efi);
+    if (ctx.failure && !rc) rc=-EIO;
+    if (execute && !(*env)->ExceptionCheck(env)) {
+        jint fields[3]={result.stage,rc,result.destructive_started};
+        (*env)->SetIntArrayRegion(env,result_array,0,3,fields);
+    }
+    if (ctx.failure) {
+        if (!(*env)->ExceptionCheck(env)) (*env)->Throw(env,ctx.failure);
+        (*env)->DeleteLocalRef(env,ctx.failure);
+    }
+    return rc;
+}
+JNIEXPORT jint JNICALL
+Java_com_sumon_ventoy_NativeVentoyBridge_preflightUpdateNative(
+    JNIEnv *env,jclass clazz,jobject device,jobject listener,jstring version,
+    jlong core_start,jint secure,jbyteArray mbr,jbyteArray core,jbyteArray efi,
+    jbyteArray digest,jlongArray plan,jobjectArray versions,jbyteArray plan_digest) {
+    (void)clazz;
+    return update_call(env,device,listener,version,core_start,secure,mbr,core,efi,digest,
+                       plan,versions,plan_digest,NULL,false,false);
+}
+JNIEXPORT jint JNICALL
+Java_com_sumon_ventoy_NativeVentoyBridge_updateNative(
+    JNIEnv *env,jclass clazz,jobject device,jobject listener,jstring version,
+    jlong core_start,jint secure,jbyteArray mbr,jbyteArray core,jbyteArray efi,
+    jbyteArray digest,jlongArray plan,jobjectArray versions,jbyteArray plan_digest,
+    jboolean authorized,jintArray result) {
+    (void)clazz;
+    return update_call(env,device,listener,version,core_start,secure,mbr,core,efi,digest,
+                       plan,versions,plan_digest,result,true,authorized==JNI_TRUE);
+}
