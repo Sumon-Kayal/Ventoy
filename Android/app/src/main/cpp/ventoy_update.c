@@ -4,6 +4,65 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Repair only VTOYEFI's hidden attribute, retaining all other GPT fields. */
+static uint32_t update_crc32(const uint8_t *p,size_t n) {
+    uint32_t crc=UINT32_MAX;
+    while(n--) {
+        crc^=*p++;
+        for(unsigned i=0;i<8;++i)
+            crc=(crc>>1)^(0xedb88320u & (0u-(crc&1u)));
+    }
+    return ~crc;
+}
+static void update_put32(uint8_t *p,uint32_t v) {
+    for(unsigned i=0;i<4;++i) p[i]=(uint8_t)(v>>(8*i));
+}
+static int repair_gpt_attribute(const ventoy_android_block_io *io) {
+    ventoy_android_disk_layout layout;
+    int rc=ventoy_android_inspect_layout(io,&layout);
+    if(rc) return rc;
+    if(layout.style!=VENTOY_ANDROID_GPT) return -EINVAL;
+    uint8_t entries[16384], headers[2][512], actual[512];
+    uint64_t n=io->sector_count;
+    rc=ventoy_android_read(io,2,32,entries);
+    if(rc) return rc;
+    if(entries[183]&0x80) return 0;
+    entries[183]|=0x80;
+    uint32_t crc=update_crc32(entries,sizeof entries);
+    const uint64_t hlba[2]={n-1,1}, elba[2]={n-33,2};
+    for(unsigned i=0;i<2;++i) {
+        rc=ventoy_android_read(io,hlba[i],1,headers[i]);
+        if(rc) return rc;
+        uint8_t *h=headers[i];
+        uint32_t size=(uint32_t)h[12]|((uint32_t)h[13]<<8)|
+            ((uint32_t)h[14]<<16)|((uint32_t)h[15]<<24);
+        if(size<92 || size>512) return -EINVAL;
+        update_put32(h+88,crc);
+        update_put32(h+16,0);
+        update_put32(h+16,update_crc32(h,size));
+    }
+    /* Backup first; publish each header after its entry array. */
+    for(unsigned i=0;i<2;++i) {
+        rc=ventoy_android_write(io,elba[i],32,entries);
+        if(rc) return rc;
+        rc=ventoy_android_flush(io);
+        if(rc) return rc;
+        for(unsigned j=0;j<32;++j) {
+            rc=ventoy_android_read(io,elba[i]+j,1,actual);
+            if(rc) return rc;
+            if(memcmp(actual,entries+j*512,512)) return -EIO;
+        }
+        rc=ventoy_android_write(io,hlba[i],1,headers[i]);
+        if(rc) return rc;
+        rc=ventoy_android_flush(io);
+        if(rc) return rc;
+        rc=ventoy_android_read(io,hlba[i],1,actual);
+        if(rc) return rc;
+        if(memcmp(actual,headers[i],512)) return -EIO;
+    }
+    return ventoy_android_inspect_layout(io,&layout);
+}
+
 static int check_cancelled(const ventoy_android_block_io *io) {
     return io->cancelled && io->cancelled(io->context) ? -ECANCELED : 0;
 }
@@ -278,6 +337,10 @@ static int update_internal(const ventoy_android_block_io *io,
             if (rc) goto done;
             if (memcmp(sector,actual,sizeof sector)) {rc=-EIO;goto done;}
         }
+    }
+    if (current.partitions.layout.style==VENTOY_ANDROID_GPT) {
+        rc=repair_gpt_attribute(io);
+        if (rc) goto done;
     }
     rc=update_stage(io,&state,VENTOY_ANDROID_UPDATE_VERIFY,progress,progress_context);
     if (rc) goto done;
