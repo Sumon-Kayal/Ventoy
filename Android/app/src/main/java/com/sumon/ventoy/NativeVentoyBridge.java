@@ -95,4 +95,76 @@ final class NativeVentoyBridge {
     }
 
     private static native int flushNative(ScsiBlockDevice device);
+
+    enum PartitionStyle { MBR, GPT }
+
+    enum SecureBootStatus { UNKNOWN, DISABLED, ENABLED }
+
+    /** Immutable, read-only installation identification result. */
+    static final class InstallationInfo {
+        final String version;
+        final PartitionStyle partitionStyle;
+        final long dataStart;
+        final long dataSectors;
+        final long efiStart;
+        final long efiSectors;
+        final long reservedTailSectors;
+        final SecureBootStatus secureBoot;
+
+        private InstallationInfo(String version, long[] metadata, long blocks)
+                throws IOException {
+            if (version == null || !version.matches("[0-9][A-Za-z0-9._-]{0,62}"))
+                throw new IOException("Invalid native Ventoy version");
+            this.version = version;
+            if (metadata[0] == 1) partitionStyle = PartitionStyle.MBR;
+            else if (metadata[0] == 2) partitionStyle = PartitionStyle.GPT;
+            else throw new IOException("Unknown native partition style");
+            dataStart = metadata[1];
+            dataSectors = metadata[2];
+            efiStart = metadata[3];
+            efiSectors = metadata[4];
+            reservedTailSectors = metadata[5];
+            long limit = blocks - (partitionStyle == PartitionStyle.GPT ? 33 : 0);
+            if (dataStart != 2048 || dataSectors <= 0 || dataStart >= limit
+                    || dataSectors > limit - dataStart
+                    || efiStart != dataStart + dataSectors || efiStart >= limit
+                    || efiSectors != 65536 || efiSectors > limit - efiStart
+                    || reservedTailSectors != limit - efiStart - efiSectors)
+                throw new IOException("Invalid native partition metadata");
+            if (metadata[6] == 0) secureBoot = SecureBootStatus.UNKNOWN;
+            else if (metadata[6] == 1) secureBoot = SecureBootStatus.DISABLED;
+            else if (metadata[6] == 2) secureBoot = SecureBootStatus.ENABLED;
+            else throw new IOException("Unknown native Secure Boot status");
+        }
+    }
+
+    /** Inspect an existing installation without writing to the USB device.
+     * Call on a worker thread with exclusive logical access to the device.
+     * Secure Boot describes EFI file markers, not firmware state.
+     */
+    static InstallationInfo inspect(ScsiBlockDevice device) throws IOException {
+        Objects.requireNonNull(device, "device");
+        long blocks = device.getBlockCount();
+        if (device.getBlockSize() != 512 || blocks <= 0)
+            throw new IllegalArgumentException("Unsupported disk geometry");
+        if (Thread.currentThread().isInterrupted())
+            throw new IOException("Native inspection cancelled");
+        if (!AVAILABLE) throw new IOException("Native Ventoy library unavailable");
+        String[] version = new String[1];
+        long[] metadata = new long[7];
+        int result;
+        try {
+            result = inspectNative(device, version, metadata);
+        } catch (UnsatisfiedLinkError failure) {
+            throw new IOException("Native Ventoy inspection binding unavailable", failure);
+        }
+        if (Thread.currentThread().isInterrupted())
+            throw new IOException("Native inspection cancelled");
+        if (result != 0)
+            throw new IOException("Native installation inspection failed: " + result);
+        return new InstallationInfo(version[0], metadata, blocks);
+    }
+
+    private static native int inspectNative(ScsiBlockDevice device,
+                                            String[] version, long[] metadata);
 }
