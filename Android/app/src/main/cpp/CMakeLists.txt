@@ -1,7 +1,10 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(ventoy_usb_recovery LANGUAGES C)
 
-add_library(ventoy_usb_recovery SHARED usb_recovery.c)
+add_library(ventoy_usb_recovery SHARED
+    usb_recovery.c
+    ventoy_block_io.c
+    ventoy_jni_bridge.c)
 set_target_properties(ventoy_usb_recovery PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED YES
