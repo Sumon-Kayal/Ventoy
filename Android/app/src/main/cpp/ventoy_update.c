@@ -229,7 +229,7 @@ static int preflight_update(const ventoy_android_block_io *io,
     rc=read_partition_type(io,&candidate.installed.layout,
                            &candidate.partitions.efi_system_type);
     if (rc) return rc;
-    rc=ventoy_android_validate_partition_plan(io,&candidate.partitions);
+    rc=ventoy_android_validate_existing_partition_plan(io,&candidate.partitions);
     if (rc) return rc;
     rc=validate_target(io,options,&candidate.partitions,identity);
     if (rc) return rc;
@@ -398,7 +398,7 @@ static int verify_update(const ventoy_android_block_io *io,
                sizeof plan->target_efi_sha256) ||
         !same_layout(&plan->installed.layout,&plan->partitions.layout))
         return -EINVAL;
-    rc=ventoy_android_validate_partition_plan(io,&plan->partitions);
+    rc=ventoy_android_validate_existing_partition_plan(io,&plan->partitions);
     if (rc) return rc;
     ventoy_android_installation_info actual;
     rc=ventoy_android_inspect_installation(io,&actual);
