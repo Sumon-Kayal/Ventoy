@@ -117,7 +117,7 @@ jobs:
             -o "$binary"
           "$binary"
 
-      - name: Run upstream FAT filesystem session regression tests
+      - name: Run upstream FAT session and installation inspection regression tests
         working-directory: Android
         shell: bash
         run: |
@@ -141,6 +141,15 @@ jobs:
             app/src/test/cpp/ventoy_fat_session_test.c \
             "${objects[@]}" -o "$work/fat_session_test"
           "$work/fat_session_test"
+          cc "${flags[@]}" -Wall -Wextra -Werror \
+            app/src/main/cpp/ventoy_block_io.c \
+            app/src/main/cpp/ventoy_disk.c \
+            app/src/main/cpp/ventoy_fat_adapter.c \
+            app/src/main/cpp/ventoy_fat_session.c \
+            app/src/main/cpp/ventoy_info.c \
+            app/src/test/cpp/ventoy_info_test.c \
+            "${objects[@]}" -o "$work/ventoy_info_test"
+          "$work/ventoy_info_test"
 
       - name: Verify Gradle wrapper execution
         working-directory: Android
