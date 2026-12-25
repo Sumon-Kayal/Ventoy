@@ -340,6 +340,8 @@ public final class VentoyDeviceController implements AutoCloseable {
         private final java.util.concurrent.CountDownLatch decision =
                 new java.util.concurrent.CountDownLatch(1);
         private volatile boolean approved;
+        private volatile long deadline=Long.MAX_VALUE;
+        private volatile RuntimeException callbackFailure;
         NativeApproval(UsbDevice device, NativeVentoyBridge.InstallationPlan installation,
                 NativeVentoyBridge.UpdatePlan update, String targetVersion) {
             this.device=device;this.installation=installation;this.update=update;
@@ -370,7 +372,8 @@ public final class VentoyDeviceController implements AutoCloseable {
         if (approval==null || approval!=pendingNative) return false;
         pendingNative=null;
         approval.approved=confirmed && (simulatedExecution || NATIVE_PRODUCTION_ENABLED) && !closed &&
-                !cancelInstall && nativeDependencies.attached(approval.device);
+                !cancelInstall && nativeDependencies.nowMillis()<approval.deadline &&
+                nativeDependencies.attached(approval.device);
         approval.decision.countDown();
         return approval.approved;
     }
@@ -392,7 +395,7 @@ public final class VentoyDeviceController implements AutoCloseable {
                 NativeVentoyBridge.OperationListener listener=new NativeVentoyBridge.OperationListener() {
                     public boolean isCancelled() {
                         return closed || cancelInstall || Thread.currentThread().isInterrupted()
-                                || !isAttached(device) || !devices.hasPermission(device);
+                                || !nativeDependencies.attached(device);
                     }
                     public void onProgress(int stage) {
                         String name=config==null?NativeVentoyBridge.UpdateStage.values()[stage].name():
@@ -410,16 +413,23 @@ public final class VentoyDeviceController implements AutoCloseable {
                         long timeout=nativeDependencies.confirmationMillis();
                         if(timeout<=0 || timeout>60000) throw new java.io.IOException("Invalid confirmation timeout");
                         long deadline=nativeDependencies.nowMillis()+timeout;
+                        approval.deadline=deadline;
                         main.post(() -> {
-                            if(closed || cancelInstall || nativeDependencies.nowMillis()>=deadline) {approval.decision.countDown();return;}
+                            if(closed || cancelInstall || !nativeDependencies.attached(device) || nativeDependencies.nowMillis()>=deadline || approval.decision.getCount()==0) {approval.decision.countDown();return;}
                             pendingNative=approval;
-                            callback.onPlan(approval);
+                            try {callback.onPlan(approval);}
+                            catch(RuntimeException failure) {
+                                approval.callbackFailure=failure;
+                                approveNative(approval,false);
+                            }
                         });
                         while(!listener.isCancelled() &&
                                 nativeDependencies.nowMillis()<deadline &&
                                 !nativeDependencies.awaitDecision(approval.decision,250)) {
                             // Keep the same transport and lease; never reopen an approved plan.
                         }
+                        if(approval.callbackFailure!=null)
+                            throw new java.io.IOException("Native confirmation callback failed",approval.callbackFailure);
                         if(listener.isCancelled() || !approval.approved || !(simulatedExecution || NATIVE_PRODUCTION_ENABLED) ||
                                 nativeDependencies.nowMillis()>=deadline)
                             throw new java.io.IOException("Native operation not authorized, cancelled or expired");
@@ -429,7 +439,7 @@ public final class VentoyDeviceController implements AutoCloseable {
                             throw new java.io.IOException("Device unavailable after operation; inspect before reuse");
                     }
                 } catch(NativeVentoyBridge.InstallationFailure e) {
-                    destructive=e.destructiveStarted;error=e.getMessage();
+                    destructive=e.destructiveStarted;error=e.getMessage()+" (stage: "+e.stage+")";
                 } catch(NativeVentoyBridge.UpdateFailure e) {
                     destructive=e.destructiveStarted;error=e.getMessage();
                 } catch(Exception e) {
@@ -445,7 +455,7 @@ public final class VentoyDeviceController implements AutoCloseable {
                 });
             });
         } catch(RuntimeException e) {
-            busy=false;installing=false;
+            pendingNative=null;inspection=null;busy=false;installing=false;
             callback.onFailure("Cannot schedule native operation",false);
         }
     }
