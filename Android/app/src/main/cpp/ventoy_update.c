@@ -8,6 +8,26 @@ static int check_cancelled(const ventoy_android_block_io *io) {
     return io->cancelled && io->cancelled(io->context) ? -ECANCELED : 0;
 }
 
+static bool preserve_policy(const ventoy_android_boot_identity *identity) {
+    static const uint8_t zero[VENTOY_ANDROID_BOOT_UUID_BYTES]={0};
+    return identity && identity->policy==VENTOY_ANDROID_BOOT_UUID_PRESERVE &&
+        !memcmp(identity->disk_uuid,zero,sizeof zero);
+}
+static int read_uuid(const ventoy_android_block_io *io,uint8_t *uuid) {
+    uint8_t sector[512];
+    static const uint8_t zero[VENTOY_ANDROID_BOOT_UUID_BYTES]={0};
+    int rc=ventoy_android_read(io,0,1,sector);
+    if (rc) return rc;
+    if (sector[510]!=0x55 || sector[511]!=0xaa) return -EINVAL;
+    memcpy(uuid,sector+VENTOY_ANDROID_BOOT_UUID_OFFSET,sizeof zero);
+    return memcmp(uuid,zero,sizeof zero) ? 0 : -EINVAL;
+}
+static int check_uuid(const ventoy_android_block_io *io,const uint8_t *expected) {
+    uint8_t uuid[VENTOY_ANDROID_BOOT_UUID_BYTES];
+    int rc=read_uuid(io,uuid);
+    return rc ? rc : memcmp(uuid,expected,sizeof uuid) ? -EINVAL : 0;
+}
+
 static bool valid_version(const char *v) {
     if (v[0]<'0' || v[0]>'9') return false;
     for (size_t i=0;i<VENTOY_ANDROID_VERSION_CAPACITY;++i) {
@@ -82,9 +102,11 @@ static int overlay_read(void *context,uint64_t lba,uint32_t count,void *buffer) 
 
 static int validate_target(const ventoy_android_block_io *io,
     const ventoy_android_update_options *options,
-    const ventoy_android_partition_plan *plan) {
+    const ventoy_android_partition_plan *plan,
+    const ventoy_android_boot_identity *identity) {
     if (!valid_version(options->target_version)) return -EINVAL;
-    int rc=ventoy_android_validate_boot_assets(io,plan,&options->boot);
+    int rc=identity ? ventoy_android_validate_boot_assets_with_identity(io,plan,&options->boot,identity)
+        : ventoy_android_validate_boot_assets(io,plan,&options->boot);
     if (rc) return rc;
     rc=ventoy_android_validate_efi_assets(io,plan,&options->efi);
     if (rc) return rc;
@@ -102,9 +124,9 @@ static int validate_target(const ventoy_android_block_io *io,
     return check_cancelled(io);
 }
 
-int ventoy_android_preflight_update(const ventoy_android_block_io *io,
+static int preflight_update(const ventoy_android_block_io *io,
     const ventoy_android_update_options *options,
-    ventoy_android_update_plan *plan) {
+    ventoy_android_update_plan *plan,const ventoy_android_boot_identity *identity) {
     if (!plan) return -EINVAL;
     memset(plan,0,sizeof *plan);
     if (!io || !options) return -EINVAL;
@@ -124,7 +146,7 @@ int ventoy_android_preflight_update(const ventoy_android_block_io *io,
     if (rc) return rc;
     rc=ventoy_android_validate_partition_plan(io,&candidate.partitions);
     if (rc) return rc;
-    rc=validate_target(io,options,&candidate.partitions);
+    rc=validate_target(io,options,&candidate.partitions,identity);
     if (rc) return rc;
     memcpy(candidate.target_version,options->target_version,
            strlen(options->target_version)+1);
@@ -162,6 +184,7 @@ typedef struct {
     const ventoy_android_update_plan *plan;
     const ventoy_android_boot_assets *boot;
     bool boot_stage;
+    const uint8_t *uuid;
 } update_guard;
 static int guarded_read(void *context,uint64_t lba,uint32_t count,void *buffer) {
     update_guard *g=context;
@@ -187,6 +210,8 @@ static int guarded_write(void *context,uint64_t lba,uint32_t count,const void *b
         uint8_t old[512];
         int rc=ventoy_android_read(g->device,0,1,old);
         if (rc) return rc;
+        if (g->uuid && (memcmp(old+VENTOY_ANDROID_BOOT_UUID_OFFSET,g->uuid,VENTOY_ANDROID_BOOT_UUID_BYTES) ||
+            memcmp((const uint8_t *)buffer+VENTOY_ANDROID_BOOT_UUID_OFFSET,g->uuid,VENTOY_ANDROID_BOOT_UUID_BYTES))) return -EPERM;
         if (memcmp(old+440,(const uint8_t *)buffer+440,72)) return -EPERM;
     } else if (!within(lba,count,g->boot->core_start_sector,
                        g->boot->core_image_size/512u)) return -EPERM;
@@ -200,11 +225,16 @@ static int update_stage(const ventoy_android_block_io *io,
     return check_cancelled(io);
 }
 
-int ventoy_android_update(const ventoy_android_block_io *io,
+static int verify_update(const ventoy_android_block_io *io,
+    const ventoy_android_update_options *options,const ventoy_android_update_plan *plan,
+    const ventoy_android_boot_identity *identity,const uint8_t *uuid);
+
+static int update_internal(const ventoy_android_block_io *io,
     const ventoy_android_update_options *options,
     const ventoy_android_update_plan *plan,bool explicitly_authorized,
     ventoy_android_update_progress progress,void *progress_context,
-    ventoy_android_update_result *result) {
+    ventoy_android_update_result *result,const ventoy_android_boot_identity *identity,
+    const uint8_t *uuid) {
     ventoy_android_update_result state={.stage=VENTOY_ANDROID_UPDATE_PREFLIGHT};
     ventoy_android_update_plan current;
     int rc;
@@ -212,26 +242,31 @@ int ventoy_android_update(const ventoy_android_block_io *io,
     if (!io || !options || !plan) {rc=-EINVAL;goto done;}
     rc=update_stage(io,&state,VENTOY_ANDROID_UPDATE_PREFLIGHT,progress,progress_context);
     if (rc) goto done;
-    rc=ventoy_android_preflight_update(io,options,&current);
+    if (identity && (!preserve_policy(identity) || !uuid)) {rc=-EINVAL;goto done;}
+    rc=preflight_update(io,options,&current,identity);
     if (rc) goto done;
     if (!same_update_plan(plan,&current)) {rc=-EINVAL;goto done;}
-    update_guard guard={io,&current,&options->boot,false};
+    if (identity) {rc=check_uuid(io,uuid);if (rc) goto done;}
+    update_guard guard={io,&current,&options->boot,false,uuid};
     ventoy_android_block_io bounded={.context=&guard,.sector_count=io->sector_count,
         .sector_size=io->sector_size,.read=guarded_read,.write=guarded_write,
         .flush=guarded_flush,.cancelled=guarded_cancelled};
     rc=update_stage(io,&state,VENTOY_ANDROID_UPDATE_EFI,progress,progress_context);
     if (rc) goto done;
+    if (identity) {rc=check_uuid(io,uuid);if (rc) goto done;}
     state.destructive_started=true;
     rc=ventoy_android_install_efi(&bounded,&current.partitions,&options->efi,true);
     if (rc) goto done;
     rc=update_stage(io,&state,VENTOY_ANDROID_UPDATE_BOOTLOADER,progress,progress_context);
     if (rc) goto done;
     guard.boot_stage=true;
-    rc=ventoy_android_install_bootloader(&bounded,&current.partitions,&options->boot,true);
+    if (identity) {rc=check_uuid(io,uuid);if (rc) goto done;}
+    rc=identity ? ventoy_android_install_bootloader_with_identity(&bounded,&current.partitions,&options->boot,identity,true)
+        : ventoy_android_install_bootloader(&bounded,&current.partitions,&options->boot,true);
     if (rc) goto done;
     rc=update_stage(io,&state,VENTOY_ANDROID_UPDATE_VERIFY,progress,progress_context);
     if (rc) goto done;
-    rc=ventoy_android_verify_update(io,options,&current);
+    rc=verify_update(io,options,&current,identity,uuid);
     if (rc) goto done;
     rc=check_cancelled(io);
     if (rc) goto done;
@@ -243,9 +278,10 @@ done:
     return rc;
 }
 
-int ventoy_android_verify_update(const ventoy_android_block_io *io,
+static int verify_update(const ventoy_android_block_io *io,
     const ventoy_android_update_options *options,
-    const ventoy_android_update_plan *plan) {
+    const ventoy_android_update_plan *plan,const ventoy_android_boot_identity *identity,
+    const uint8_t *uuid) {
     if (!io || !options || !plan) return -EINVAL;
     if (!io->read) return -ENOSYS;
     int rc=check_cancelled(io);
@@ -268,7 +304,7 @@ int ventoy_android_verify_update(const ventoy_android_block_io *io,
     rc=read_partition_type(io,&actual.layout,&esp);
     if (rc) return rc;
     if (esp!=plan->partitions.efi_system_type) return -EIO;
-    rc=validate_target(io,options,&plan->partitions);
+    rc=validate_target(io,options,&plan->partitions,identity);
     if (rc) return rc;
     ventoy_android_secure_boot_status expected=
         options->efi.secure_boot==VENTOY_ANDROID_EFI_SECURE_BOOT_ENABLED ?
@@ -285,7 +321,10 @@ int ventoy_android_verify_update(const ventoy_android_block_io *io,
     uint8_t buffer[32u*512u];
     rc=ventoy_android_read(io,0,1,buffer);
     if (rc) return rc;
-    if (memcmp(buffer,options->boot.mbr_template,440) ||
+    uint8_t bootstrap[VENTOY_ANDROID_BOOT_BOOTSTRAP_BYTES];
+    memcpy(bootstrap,options->boot.mbr_template,sizeof bootstrap);
+    if (identity) memcpy(bootstrap+VENTOY_ANDROID_BOOT_UUID_OFFSET,uuid,VENTOY_ANDROID_BOOT_UUID_BYTES);
+    if (memcmp(buffer,bootstrap,sizeof bootstrap) ||
         buffer[510]!=0x55 || buffer[511]!=0xaa) return -EIO;
     uint64_t sectors=options->boot.core_image_size/512u;
     for (uint64_t offset=0;offset<sectors;) {
@@ -300,4 +339,57 @@ int ventoy_android_verify_update(const ventoy_android_block_io *io,
         offset+=count;
     }
     return check_cancelled(io);
+}
+
+int ventoy_android_preflight_update(const ventoy_android_block_io *io,
+    const ventoy_android_update_options *options,ventoy_android_update_plan *plan) {
+    return preflight_update(io,options,plan,NULL);
+}
+int ventoy_android_update(const ventoy_android_block_io *io,
+    const ventoy_android_update_options *options,const ventoy_android_update_plan *plan,
+    bool authorized,ventoy_android_update_progress progress,void *context,
+    ventoy_android_update_result *result) {
+    return update_internal(io,options,plan,authorized,progress,context,result,NULL,NULL);
+}
+int ventoy_android_verify_update(const ventoy_android_block_io *io,
+    const ventoy_android_update_options *options,const ventoy_android_update_plan *plan) {
+    return verify_update(io,options,plan,NULL,NULL);
+}
+int ventoy_android_preflight_update_with_identity(const ventoy_android_block_io *io,
+    const ventoy_android_update_identity_options *options,
+    ventoy_android_update_identity_plan *plan) {
+    if (!plan) return -EINVAL;
+    memset(plan,0,sizeof *plan);
+    if (!io || !options || !preserve_policy(&options->identity)) return -EINVAL;
+    ventoy_android_update_identity_plan candidate={0};
+    int rc=preflight_update(io,&options->options,&candidate.update,&options->identity);
+    if (rc) return rc;
+    rc=read_uuid(io,candidate.disk_uuid);
+    if (rc) return rc;
+    rc=check_cancelled(io);
+    if (rc) return rc;
+    *plan=candidate;
+    return 0;
+}
+int ventoy_android_update_with_identity(const ventoy_android_block_io *io,
+    const ventoy_android_update_identity_options *options,
+    const ventoy_android_update_identity_plan *plan,bool authorized,
+    ventoy_android_update_progress progress,void *context,
+    ventoy_android_update_result *result) {
+    if (!authorized || !options || !plan) {
+        int rc=authorized ? -EINVAL : -EPERM;
+        if (result) *result=(ventoy_android_update_result){
+            .stage=VENTOY_ANDROID_UPDATE_PREFLIGHT,.status=rc,.destructive_started=false};
+        return rc;
+    }
+    return update_internal(io,&options->options,&plan->update,authorized,progress,context,
+        result,&options->identity,plan->disk_uuid);
+}
+int ventoy_android_verify_update_with_identity(const ventoy_android_block_io *io,
+    const ventoy_android_update_identity_options *options,
+    const ventoy_android_update_identity_plan *plan) {
+    if (!io || !options || !plan || !preserve_policy(&options->identity)) return -EINVAL;
+    int rc=check_uuid(io,plan->disk_uuid);
+    if (rc) return rc;
+    return verify_update(io,&options->options,&plan->update,&options->identity,plan->disk_uuid);
 }
