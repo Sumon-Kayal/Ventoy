@@ -80,3 +80,101 @@ int ventoy_android_preflight_install(
     *plan = candidate;
     return 0;
 }
+
+/* Compare fields explicitly: structure padding is not part of a plan. */
+static bool same_plan(const ventoy_android_install_plan *a,
+                      const ventoy_android_install_plan *b) {
+    const ventoy_android_disk_layout *x = &a->partitions.layout;
+    const ventoy_android_disk_layout *y = &b->partitions.layout;
+    const ventoy_android_exfat_layout *p = &a->exfat, *q = &b->exfat;
+    return a->partitions.disk_sectors == b->partitions.disk_sectors &&
+        a->partitions.efi_system_type == b->partitions.efi_system_type &&
+        x->style == y->style && x->data_start == y->data_start &&
+        x->data_sectors == y->data_sectors && x->efi_start == y->efi_start &&
+        x->efi_sectors == y->efi_sectors &&
+        x->reserved_tail_sectors == y->reserved_tail_sectors &&
+        p->partition_start == q->partition_start &&
+        p->partition_sectors == q->partition_sectors &&
+        p->sectors_per_cluster == q->sectors_per_cluster &&
+        p->fat_offset == q->fat_offset && p->fat_sectors == q->fat_sectors &&
+        p->cluster_heap_offset == q->cluster_heap_offset &&
+        p->cluster_count == q->cluster_count &&
+        p->bitmap_first_cluster == q->bitmap_first_cluster &&
+        p->upcase_first_cluster == q->upcase_first_cluster &&
+        p->root_first_cluster == q->root_first_cluster;
+}
+
+static int enter_stage(const ventoy_android_block_io *io,
+                       ventoy_android_install_result *state,
+                       ventoy_android_install_stage stage,
+                       ventoy_android_install_progress progress,
+                       void *context) {
+    state->stage = stage;
+    if (progress) progress(context, stage);
+    return check_cancelled(io);
+}
+
+int ventoy_android_install(
+    const ventoy_android_block_io *io,
+    const ventoy_android_install_options *options,
+    const ventoy_android_install_plan *plan,
+    bool explicitly_authorized,
+    ventoy_android_install_progress progress,
+    void *progress_context,
+    ventoy_android_install_result *result) {
+    ventoy_android_install_result state = {
+        .stage = VENTOY_ANDROID_INSTALL_PREFLIGHT,
+        .status = 0, .destructive_started = false
+    };
+    ventoy_android_install_plan current;
+    int rc;
+    if (!explicitly_authorized) { rc = -EPERM; goto done; }
+    if (!io || !options || !plan) { rc = -EINVAL; goto done; }
+    rc = enter_stage(io, &state, VENTOY_ANDROID_INSTALL_PREFLIGHT,
+                     progress, progress_context);
+    if (rc) goto done;
+    rc = ventoy_android_preflight_install(io, options, &current);
+    if (rc) goto done;
+    if (!same_plan(plan, &current)) { rc = -EINVAL; goto done; }
+
+    rc = enter_stage(io, &state, VENTOY_ANDROID_INSTALL_PARTITIONS,
+                     progress, progress_context);
+    if (rc) goto done;
+    state.destructive_started = true;
+    rc = ventoy_android_write_partitions(io, &current.partitions,
+        options->disk_guid, options->data_guid, options->efi_guid, true);
+    if (rc) goto done;
+
+    rc = enter_stage(io, &state, VENTOY_ANDROID_INSTALL_FORMAT,
+                     progress, progress_context);
+    if (rc) goto done;
+    rc = ventoy_android_format_exfat(io, &current.partitions, &options->format, true);
+    if (rc) goto done;
+
+    rc = enter_stage(io, &state, VENTOY_ANDROID_INSTALL_EFI,
+                     progress, progress_context);
+    if (rc) goto done;
+    rc = ventoy_android_install_efi(io, &current.partitions, &options->efi, true);
+    if (rc) goto done;
+
+    rc = enter_stage(io, &state, VENTOY_ANDROID_INSTALL_BOOTLOADER,
+                     progress, progress_context);
+    if (rc) goto done;
+    rc = ventoy_android_install_bootloader(io, &current.partitions, &options->boot, true);
+    if (rc) goto done;
+
+    rc = enter_stage(io, &state, VENTOY_ANDROID_INSTALL_VERIFY,
+                     progress, progress_context);
+    if (rc) goto done;
+    rc = ventoy_android_verify_installation(io, options, &current);
+    if (rc) goto done;
+    rc = check_cancelled(io);
+    if (rc) goto done;
+    state.stage = VENTOY_ANDROID_INSTALL_COMPLETE;
+    if (progress) progress(progress_context, state.stage);
+
+done:
+    state.status = rc;
+    if (result) *result = state;
+    return rc;
+}
