@@ -305,4 +305,153 @@ public class VentoyDeviceControllerTest {
             assertFalse(recorder.destructive.get(2));
         }
     }
+
+    private static final class Simulation implements VentoyDeviceController.NativeDependencies {
+        volatile long clock;
+        volatile boolean connected=true;
+        boolean leased,opened,install;
+        int executions,leases,closes,releases;
+        String mode="success";
+        android.hardware.usb.UsbDevice device;
+        android.hardware.usb.UsbManager manager;
+        public boolean available(){return true;}
+        public boolean attached(android.hardware.usb.UsbDevice d){return connected && d==device;}
+        public long nowMillis(){return clock;}
+        public long confirmationMillis(){return 1000;}
+        public boolean awaitDecision(java.util.concurrent.CountDownLatch latch,long ms)
+                throws InterruptedException {
+            if(mode.equals("timeout")) {clock=1000;return false;}
+            return latch.await(ms,java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+        public AutoCloseable acquireLease(){
+            if(leased) throw new IllegalStateException("Duplicate lease");
+            leased=true;leases++;
+            return ()->{if(opened) throw new IllegalStateException("Session still open");
+                leased=false;releases++;};
+        }
+        public VentoyDeviceController.NativeSession open(android.hardware.usb.UsbDevice d)
+                throws Exception {
+            if(!leased || opened) throw new IllegalStateException("Invalid lease");
+            if(mode.equals("openFailure")) throw new java.io.IOException("open failed");
+            opened=true;
+            return new VentoyDeviceController.NativeSession(){
+                public VentoyDeviceController.NativeApproval preflight(android.hardware.usb.UsbDevice selected,
+                        NativeVentoyBridge.InstallationConfiguration config,boolean secure,
+                        NativeVentoyBridge.OperationListener listener) throws Exception {
+                    install=config!=null;
+                    if(mode.equals("preflightFailure")) throw new java.io.IOException("preflight failed");
+                    listener.onProgress(0);
+                    return new VentoyDeviceController.NativeApproval(selected,null,null,"1.0.100");
+                }
+                public void execute(VentoyDeviceController.NativeApproval approval,
+                        NativeVentoyBridge.OperationListener listener) throws Exception {
+                    executions++;
+                    listener.onProgress(1);
+                    if(mode.equals("partial")){
+                        java.io.IOException cause=new java.io.IOException("simulated write failure");
+                        if(install) throw new NativeVentoyBridge.InstallationFailure(-5,1,true,cause);
+                        throw new NativeVentoyBridge.UpdateFailure(-5,1,true,cause);
+                    }
+                    if(mode.equals("disconnectExecution")){
+                        connected=false;
+                        org.robolectric.Shadows.shadowOf(manager).removeUsbDevice(device);
+                        if(!listener.isCancelled()) throw new IllegalStateException("Disconnect not detected");
+                        throw new java.io.IOException("Disconnected");
+                    }
+                    if(mode.equals("cancelExecution")){
+                        listener.onProgress(2);
+                        new java.util.concurrent.CountDownLatch(1).await();
+                    }
+                    listener.onProgress(install?6:4);
+                }
+                public void close(){opened=false;closes++;}
+            };
+        }
+    }
+
+    private void simulatedCase(String mode,boolean install) throws Exception {
+        android.app.Application app=RuntimeEnvironment.getApplication();
+        Simulation sim=new Simulation();
+        sim.mode=mode;
+        sim.device=org.robolectric.util.ReflectionHelpers.newInstance(android.hardware.usb.UsbDevice.class);
+        org.robolectric.util.ReflectionHelpers.setField(sim.device,"mName","/dev/bus/usb/001/006");
+        org.robolectric.util.ReflectionHelpers.setField(sim.device,"mConfigurations",
+                new android.hardware.usb.UsbConfiguration[0]);
+        sim.manager=app.getSystemService(android.hardware.usb.UsbManager.class);
+        org.robolectric.Shadows.shadowOf(sim.manager).addOrUpdateUsbDevice(sim.device,true);
+        java.util.List<String> events=new java.util.ArrayList<>();
+        java.util.List<Boolean> failures=new java.util.ArrayList<>();
+        try(VentoyDeviceController c=new VentoyDeviceController(app,sim)){
+            assertTrue(c.nativeAssetsAvailable());
+            VentoyDeviceController.NativeCallback callback=new VentoyDeviceController.NativeCallback(){
+                private void mainThread(){assertSame(android.os.Looper.getMainLooper(),android.os.Looper.myLooper());}
+                public void onPlan(VentoyDeviceController.NativeApproval a){
+                    mainThread();events.add("plan");
+                    assertFalse(c.approveNative(new VentoyDeviceController.NativeApproval(sim.device,null,null,"stale"),true));
+                    if(mode.equals("cancelConfirmation")) {c.cancelInstallation();return;}
+                    if(mode.equals("disconnectConfirmation")){
+                        sim.connected=false;
+                        org.robolectric.Shadows.shadowOf(sim.manager).removeUsbDevice(sim.device);
+                    }
+                    if(mode.equals("timeout")) return;
+                    boolean allow=!mode.equals("reject") && sim.connected;
+                    assertEquals(allow,c.approveNative(a,allow));
+                    assertFalse(c.approveNative(a,true));
+                }
+                public void onProgress(String stage){
+                    mainThread();events.add(stage);
+                    if(mode.equals("cancelExecution") && events.contains("plan")) c.cancelInstallation();
+                }
+                public void onSuccess(){mainThread();events.add("success");}
+                public void onFailure(String message,boolean changed){
+                    mainThread();events.add("failure");failures.add(changed);
+                }
+            };
+            if(install) c.prepareNativeInstall(sim.device,new NativeVentoyBridge.InstallationConfiguration(
+                    NativeVentoyBridge.PartitionStyle.MBR,0,false,false,0,123,"Ventoy",null,null,null),callback);
+            else c.prepareNativeUpdate(sim.device,false,callback);
+            java.util.concurrent.Future<?> task=org.robolectric.util.ReflectionHelpers.getField(c,"inspection");
+            assertNotNull(task);
+            long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while(!task.isDone() && System.nanoTime()<deadline){
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                Thread.sleep(5);
+            }
+            task.get(1,java.util.concurrent.TimeUnit.SECONDS);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertFalse(sim.leased);assertFalse(sim.opened);
+            assertEquals(1,sim.leases);assertEquals(1,sim.releases);
+            assertEquals(mode.equals("openFailure")?0:1,sim.closes);
+            assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getField(c,"busy"));
+            assertEquals(Boolean.FALSE,org.robolectric.util.ReflectionHelpers.getField(c,"installing"));
+            assertNull(org.robolectric.util.ReflectionHelpers.getField(c,"inspection"));
+            assertNull(org.robolectric.util.ReflectionHelpers.getField(c,"pendingNative"));
+            if(mode.equals("success")){
+                assertEquals(1,sim.executions);
+                assertEquals(java.util.Arrays.asList("PREFLIGHT","plan",install?"PARTITIONS":"EFI","COMPLETE","success"),events);
+                assertTrue(failures.isEmpty());
+            } else {
+                boolean changed=mode.equals("partial") || mode.equals("disconnectExecution") || mode.equals("cancelExecution");
+                assertEquals(changed?1:0,sim.executions);
+                assertEquals(java.util.Collections.singletonList(changed),failures);
+                assertEquals("failure",events.get(events.size()-1));
+            }
+        } finally {org.robolectric.Shadows.shadowOf(sim.manager).removeUsbDevice(sim.device);}
+    }
+    @Test public void simulatedInstallAndUpdateSuccess() throws Exception {
+        simulatedCase("success",true);simulatedCase("success",false);
+    }
+    @Test public void simulatedApprovalRejectionAndTimeout() throws Exception {
+        simulatedCase("reject",false);simulatedCase("timeout",false);
+    }
+    @Test public void simulatedPartialFailures() throws Exception {
+        simulatedCase("partial",true);simulatedCase("partial",false);
+    }
+    @Test public void simulatedDisconnectionAndCancellation() throws Exception {
+        for(String mode:new String[]{"disconnectConfirmation","disconnectExecution",
+                "cancelConfirmation","cancelExecution"}) simulatedCase(mode,false);
+    }
+    @Test public void simulatedResourceAcquisitionFailures() throws Exception {
+        simulatedCase("openFailure",false);simulatedCase("preflightFailure",false);
+    }
 }
