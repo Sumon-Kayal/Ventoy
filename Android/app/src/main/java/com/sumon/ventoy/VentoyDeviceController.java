@@ -27,6 +27,8 @@ public final class VentoyDeviceController implements AutoCloseable {
     private final android.content.res.AssetManager runtimeAssets;
     private static final boolean NATIVE_PRODUCTION_ENABLED = false;
     private NativeApproval pendingNative;
+    private final NativeDependencies nativeDependencies;
+    private final boolean simulatedExecution;
     private final UsbManager manager;
     private final UsbDeviceManager devices;
     private final UsbPermissionManager permissions;
@@ -40,10 +42,18 @@ public final class VentoyDeviceController implements AutoCloseable {
     private java.util.concurrent.Future<?> inspection;
 
     public VentoyDeviceController(Context context) {
+        this(context,null);
+    }
+
+    // Package-private simulation constructor. Injected dependencies never receive
+    // a production transport or production execution authorization.
+    VentoyDeviceController(Context context, NativeDependencies simulation) {
         runtimeAssets = context.getAssets();
         manager = context.getSystemService(UsbManager.class);
         devices = new UsbDeviceManager(context);
         permissions = new UsbPermissionManager(context);
+        simulatedExecution=simulation!=null;
+        nativeDependencies=simulation==null?new RealNativeDependencies():simulation;
     }
 
     public List<UsbDevice> listDevices() {
@@ -259,6 +269,69 @@ public final class VentoyDeviceController implements AutoCloseable {
         void onFailure(String message, boolean destructiveStarted);
     }
 
+    interface NativeSession extends AutoCloseable {
+        NativeApproval preflight(UsbDevice device,
+                NativeVentoyBridge.InstallationConfiguration config, boolean secureBoot,
+                NativeVentoyBridge.OperationListener listener) throws Exception;
+        void execute(NativeApproval approval, NativeVentoyBridge.OperationListener listener)
+                throws Exception;
+        @Override void close() throws Exception;
+    }
+
+    interface NativeDependencies {
+        boolean available();
+        boolean attached(UsbDevice device);
+        AutoCloseable acquireLease() throws Exception;
+        NativeSession open(UsbDevice device) throws Exception;
+        default long nowMillis(){return android.os.SystemClock.elapsedRealtime();}
+        default long confirmationMillis(){return 60000;}
+        default boolean awaitDecision(java.util.concurrent.CountDownLatch decision,long millis)
+                throws InterruptedException {
+            return decision.await(millis,java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private final class RealNativeDependencies implements NativeDependencies {
+        public boolean available(){return VentoyAssetManager.hasAvailableAssets(runtimeAssets);}
+        public boolean attached(UsbDevice device){
+            return isAttached(device) && devices.hasPermission(device);
+        }
+        public AutoCloseable acquireLease() throws Exception {return new UsbOperationLease();}
+        public NativeSession open(UsbDevice device) throws Exception {
+            VentoyAssetManager assets=VentoyAssetManager.fromBuildConfig(runtimeAssets);
+            UsbMassStorageTransport transport=openAvailableTransport(device,true);
+            return new NativeSession() {
+                private ScsiBlockDevice disk;
+                private NativeApproval preparedApproval;
+                public NativeApproval preflight(UsbDevice selected,
+                        NativeVentoyBridge.InstallationConfiguration config,boolean secureBoot,
+                        NativeVentoyBridge.OperationListener listener) throws Exception {
+                    disk=new ScsiBlockDevice(transport);
+                    NativeVentoyBridge.PartitionStyle style=config==null?
+                            NativeVentoyBridge.inspect(disk).partitionStyle:config.style;
+                    VentoyAssetManager.PreparedAssets prepared=assets.prepare(style,secureBoot,listener);
+                    NativeVentoyBridge.InstallationPlan installPlan=config==null?null:
+                            NativeVentoyBridge.preflightInstall(disk,config,prepared.nativeAssets,listener);
+                    NativeVentoyBridge.UpdatePlan updatePlan=config!=null?null:
+                            NativeVentoyBridge.preflightUpdate(disk,
+                                new NativeVentoyBridge.UpdateConfiguration(prepared.version,secureBoot),
+                                prepared.nativeAssets,listener);
+                    preparedApproval=new NativeApproval(selected,installPlan,updatePlan,prepared.version);
+                    return preparedApproval;
+                }
+                public void execute(NativeApproval approval,NativeVentoyBridge.OperationListener listener)
+                        throws Exception {
+                    if(!NATIVE_PRODUCTION_ENABLED || approval!=preparedApproval || !approval.approved)
+                        throw new SecurityException("Production native execution disabled or unauthorized");
+                    if(approval.installation!=null)
+                        NativeVentoyBridge.install(disk,approval.installation,true,listener);
+                    else NativeVentoyBridge.update(disk,approval.update,true,listener);
+                }
+                public void close() throws Exception {transport.close();}
+            };
+        }
+    }
+
     static final class NativeApproval {
         final UsbDevice device;
         final NativeVentoyBridge.InstallationPlan installation;
@@ -267,7 +340,7 @@ public final class VentoyDeviceController implements AutoCloseable {
         private final java.util.concurrent.CountDownLatch decision =
                 new java.util.concurrent.CountDownLatch(1);
         private volatile boolean approved;
-        private NativeApproval(UsbDevice device, NativeVentoyBridge.InstallationPlan installation,
+        NativeApproval(UsbDevice device, NativeVentoyBridge.InstallationPlan installation,
                 NativeVentoyBridge.UpdatePlan update, String targetVersion) {
             this.device=device;this.installation=installation;this.update=update;
             this.targetVersion=targetVersion;
@@ -277,7 +350,7 @@ public final class VentoyDeviceController implements AutoCloseable {
     // Library availability is established by successful native preflight,
     // not merely by the presence of a shared library or asset manifest.
     boolean nativeAssetsAvailable() {
-        return VentoyAssetManager.hasAvailableAssets(runtimeAssets);
+        return nativeDependencies.available();
     }
 
     void prepareNativeInstall(UsbDevice device,
@@ -296,9 +369,8 @@ public final class VentoyDeviceController implements AutoCloseable {
     boolean approveNative(NativeApproval approval, boolean confirmed) {
         if (approval==null || approval!=pendingNative) return false;
         pendingNative=null;
-        approval.approved=confirmed && NATIVE_PRODUCTION_ENABLED && !closed &&
-                !cancelInstall && isAttached(approval.device) &&
-                devices.hasPermission(approval.device);
+        approval.approved=confirmed && (simulatedExecution || NATIVE_PRODUCTION_ENABLED) && !closed &&
+                !cancelInstall && nativeDependencies.attached(approval.device);
         approval.decision.countDown();
         return approval.approved;
     }
@@ -307,7 +379,7 @@ public final class VentoyDeviceController implements AutoCloseable {
             NativeVentoyBridge.InstallationConfiguration config,
             boolean secureBoot, NativeCallback callback) {
         java.util.Objects.requireNonNull(callback);
-        if (closed || busy || !isAttached(device) || !devices.hasPermission(device)) {
+        if (closed || busy || !nativeDependencies.attached(device)) {
             callback.onFailure("USB device unavailable or controller busy",false);
             return;
         }
@@ -329,38 +401,30 @@ public final class VentoyDeviceController implements AutoCloseable {
                     }
                 };
                 try {
-                    VentoyAssetManager assets=VentoyAssetManager.fromBuildConfig(runtimeAssets);
                     if(listener.isCancelled()) throw new java.io.IOException("Operation cancelled");
-                    try (UsbOperationLease lease=new UsbOperationLease();
-                         UsbMassStorageTransport transport=openAvailableTransport(device,true)) {
-                        ScsiBlockDevice disk=new ScsiBlockDevice(transport);
-                        NativeVentoyBridge.PartitionStyle style=config==null?
-                                NativeVentoyBridge.inspect(disk).partitionStyle:config.style;
-                        VentoyAssetManager.PreparedAssets prepared=assets.prepare(style,secureBoot,listener);
-                        NativeVentoyBridge.InstallationPlan installPlan=config==null?null:
-                                NativeVentoyBridge.preflightInstall(disk,config,prepared.nativeAssets,listener);
-                        NativeVentoyBridge.UpdatePlan updatePlan=config!=null?null:
-                                NativeVentoyBridge.preflightUpdate(disk,
-                                    new NativeVentoyBridge.UpdateConfiguration(prepared.version,secureBoot),
-                                    prepared.nativeAssets,listener);
-                        NativeApproval approval=new NativeApproval(device,installPlan,updatePlan,prepared.version);
+                    try (AutoCloseable lease=nativeDependencies.acquireLease();
+                         NativeSession session=nativeDependencies.open(device)) {
+                        NativeApproval approval=session.preflight(device,config,secureBoot,listener);
+                        if(approval==null || approval.device!=device || listener.isCancelled())
+                            throw new java.io.IOException("Invalid or cancelled native plan");
+                        long timeout=nativeDependencies.confirmationMillis();
+                        if(timeout<=0 || timeout>60000) throw new java.io.IOException("Invalid confirmation timeout");
+                        long deadline=nativeDependencies.nowMillis()+timeout;
                         main.post(() -> {
-                            if(closed || cancelInstall) {approval.decision.countDown();return;}
+                            if(closed || cancelInstall || nativeDependencies.nowMillis()>=deadline) {approval.decision.countDown();return;}
                             pendingNative=approval;
                             callback.onPlan(approval);
                         });
-                        long deadline=android.os.SystemClock.elapsedRealtime()+60000;
                         while(!listener.isCancelled() &&
-                                android.os.SystemClock.elapsedRealtime()<deadline &&
-                                !approval.decision.await(250,java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                                nativeDependencies.nowMillis()<deadline &&
+                                !nativeDependencies.awaitDecision(approval.decision,250)) {
                             // Keep the same transport and lease; never reopen an approved plan.
                         }
-                        if(listener.isCancelled() || !approval.approved || !NATIVE_PRODUCTION_ENABLED ||
-                                android.os.SystemClock.elapsedRealtime()>=deadline)
+                        if(listener.isCancelled() || !approval.approved || !(simulatedExecution || NATIVE_PRODUCTION_ENABLED) ||
+                                nativeDependencies.nowMillis()>=deadline)
                             throw new java.io.IOException("Native operation not authorized, cancelled or expired");
                         destructive=true; // Conservative if execution fails outside typed native errors.
-                        if(installPlan!=null) NativeVentoyBridge.install(disk,installPlan,true,listener);
-                        else NativeVentoyBridge.update(disk,updatePlan,true,listener);
+                        session.execute(approval,listener);
                         if(listener.isCancelled())
                             throw new java.io.IOException("Device unavailable after operation; inspect before reuse");
                     }
