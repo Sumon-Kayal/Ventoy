@@ -92,6 +92,8 @@ The expected debug APK location is `app/build/outputs/apk/debug/app-debug.apk`. 
 | `../.github/workflows/android-build.yml` | Debug build, unit tests and lint |
 | `../.github/workflows/android-codeql.yml` | Java/Kotlin and native C/C++ security analysis |
 | `../.github/workflows/android-regression.yml` | Foundation integrity checks and unit tests |
+| `tests/run-native-image-integration.sh` | File-backed native integration and independent image inspection |
+| `../.github/workflows/android-native-integration.yml` | Automatic synthetic image tests and manual authenticated asset integration |
 
 ## Native architecture
 
@@ -108,7 +110,7 @@ The expected debug APK location is `app/build/outputs/apk/debug/app-debug.apk`. 
 | Java bridge and controller | Plan binding, exclusive transport lease, cancellation, approval and typed failures |
 | Android UI | Inspection, read-only preflight and localized confirmation |
 
-The identity-aware bootloader path uses the Ventoy disk UUID at byte offset 384 of sector zero. Installation generates a fresh nonzero UUID; update preserves the existing UUID and partition metadata except for MBR byte 446 (active flag 0x80) or GPT VTOYEFI attribute bit 63 and the corresponding entry-array and header CRCs. Update preserves LBAs 2040–2047. The intended core region ends at LBA 2048, starting at LBA 1 for MBR or LBA 34 for GPT. The data partition starts at LBA 2048; the EFI partition is 32 MiB. GPT reserves space for backup metadata. Update is intended to leave the data partition and reserved tail untouched. These are implementation contracts, not verified hardware guarantees.
+The identity-aware bootloader path uses the Ventoy disk UUID at byte offset 384 of sector zero. Installation generates a fresh nonzero UUID; update preserves the existing UUID and partition metadata except for MBR byte 446 (active flag 0x80) or GPT VTOYEFI attribute bit 63 and the corresponding entry-array and header CRCs. Update preserves LBAs 2040–2047. The intended core region ends at LBA 2048, starting at LBA 1 for MBR or LBA 34 for GPT. Fresh installations place the data partition at LBA 2048; updates accept supported existing layouts with later data starts and retain their geometry. The EFI partition is 32 MiB. GPT reserves space for backup metadata. Update is intended to leave the data partition and reserved tail untouched. These are implementation contracts, not verified hardware guarantees.
 
 ## Trusted native assets
 
@@ -141,7 +143,7 @@ The controller retains an exclusive lease and the same transport across prefligh
 
 ## Regression and release qualification
 
-Development tests cover native block I/O, disk inspection, FAT access, partition planning/writing, exFAT metadata, EFI verification, bootloader identity, installation and update paths, asset packaging, Java bridge, controller simulation and UI resources/lifecycle. Native C tests use synthetic disk fixtures; Robolectric tests simulate Android state. These tests have been added but the current branch has not yet been verified by a complete successful run.
+Development tests cover native block I/O, disk inspection, FAT access, partition planning/writing, exFAT metadata, EFI verification, bootloader identity, installation and update paths, asset packaging, Java bridge, controller simulation and UI resources/lifecycle. Native C tests use synthetic disk fixtures; Robolectric tests simulate Android state. Asset authentication tests use an in-memory stream source with the production verifier. The file-backed integration suite uses the real engine on newly created regular files; it checks MBR/GPT install, update, reinstall, protected-region preservation and negative authorization cases. Synthetic fixtures are not bootable and do not qualify upstream release assets.
 
 Before enabling public writes, require successful compilation, native and JVM regression runs, lint and security analysis, authenticated asset generation, independent disk-image verification, BIOS/UEFI boot checks, actual ISO boot testing, and physical USB qualification including interruption and recovery scenarios. See [USB testing](USB_TESTING.md). No automatic rollback or recovery of overwritten data is promised.
 
@@ -150,6 +152,17 @@ Before enabling public writes, require successful compilation, native and JVM re
 ### Automated workflows
 
 Android workflows run on pushes to `Android-release`, `android-release` and `for-android-development`, and on pull requests targeting either release-branch spelling. They can also be started manually. All Android jobs use `ubuntu-latest`, Java 17 and SHA-pinned GitHub Actions. Superseded automatic runs are cancelled; manually requested asset builds have independent concurrency groups. The build workflow runs assembly, unit tests, Python boot-verifier unit tests, lint and independent exFAT checks, and uploads successful debug APK artifacts for three days. The build and regression workflows provision the pinned NDK and CMake. The build verifies native recovery library packaging for arm64-v8a, armeabi-v7a, x86 and x86_64. The regression workflow validates the project foundation and runs unit tests. Separate CodeQL jobs analyze Android Java/Kotlin and the ARM64 native C build with security-extended queries. Robolectric retrieves runtime dependencies from Maven Central (`https://repo.maven.apache.org/maven2`).
+
+### File-backed native image integration
+
+Run the host-only synthetic suite on Linux with GCC/Clang and Python 3.11 or later:
+
+```sh
+cd Android
+bash tests/run-native-image-integration.sh --output /tmp/ventoy-native-integration
+```
+
+Choose an output path that does not already exist. This creates disposable regular files only, compiles with ASan/UBSan, and independently checks both partition schemes, exFAT boot geometry, EFI contents, UUID preservation and protected sectors. No loop or physical block devices are accessed. For an upstream asset test, supply `--assets /path/to/ventoy --manifest-sha256 <independently-trusted-digest>`. The manual CI job retrieves the named same-repository asset artifact and requires that digest. A synthetic run is not evidence of firmware bootability.
 
 ### Manual asset builds and boot verification
 

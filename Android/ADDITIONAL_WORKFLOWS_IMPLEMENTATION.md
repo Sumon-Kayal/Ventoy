@@ -4,13 +4,13 @@
 **Repository:** Sumon-Kayal/Ventoy  
 **Target branch:** `for-android-development`  
 **Pull request:** [#2](https://github.com/Sumon-Kayal/Ventoy/pull/2)  
-**Status:** Implementation plan; seven new workflows are not yet implemented or committed.
+**Status:** Phase 1 file-backed integration is implemented; authenticated upstream asset runs and remaining qualification phases are pending.
 
 ## 1. Scope and existing CI
 
 Retain `android-build.yml`, `android-regression.yml`, and `android-codeql.yml`. The existing workflows cover APK compilation, lint, native and Java unit regressions, conditional legacy boot-menu verification, and security analysis. Avoid duplicating those checks without adding independent coverage.
 
-Before introducing new required checks, resolve current native compilation failures, including the FAT helper inline portability issue. Confirm the Python asset tests continue to pass. Do not disable `-Werror` or sanitizers to obtain a green build.
+Keep the native compilation and Python asset tests passing before adding further required checks. Do not disable `-Werror` or sanitizers to obtain a green build.
 
 ## 2. Shared implementation requirements
 
@@ -29,14 +29,14 @@ Before introducing new required checks, resolve current native compilation failu
 
 **Purpose:** Exercise the actual native install/update engine through a file-backed block I/O adapter.
 
-- [ ] Implement a host test executable linked to the same native engine sources used by Android.
-- [ ] Implement bounded file-backed sector reads, writes, flushes and cancellation; reject out-of-range operations.
-- [ ] Authenticate native asset manifests against an independently supplied trusted SHA-256 digest.
-- [ ] Generate sparse MBR and GPT images, including representative reserved-tail layouts and secure/plain EFI variants.
-- [ ] Run fresh install, update, reinstall, and negative preflight tests; inspect the resulting images independently.
-- [ ] Build with strict compiler warnings and ASan/UBSan; upload image metadata, logs and selected test images.
+- [x] Implement a host test executable linked to the same native engine sources used by Android.
+- [x] Implement bounded file-backed sector reads, writes, flushes and cancellation; reject out-of-range operations.
+- [x] Authenticate native asset manifests against an independently supplied trusted SHA-256 digest (manual trusted-artifact run).
+- [x] Generate sparse MBR and GPT images with reserved-tail sentinels and secure/plain EFI variants.
+- [x] Run fresh install, update, reinstall, and negative preflight tests; inspect the resulting images independently.
+- [x] Build with strict compiler warnings and ASan/UBSan; upload image metadata and logs, plus authenticated test images.
 
-**Acceptance:** Real native engine calls succeed for valid fixtures; invalid fixtures fail safely; images pass independent layout checks. Missing authenticated assets must not be reported as successful integration.
+**Acceptance:** Real native engine calls succeed for valid fixtures; invalid fixtures fail safely; images pass independent layout checks. Synthetic automatic runs exercise the engine without bootable firmware; only the distinct manual job with an independently trusted asset artifact can qualify upstream assets. Hardware and boot qualification remain pending.
 
 ### Phase 2 — `android-boot-test.yml`
 
@@ -117,7 +117,7 @@ Before introducing new required checks, resolve current native compilation failu
 | android-build.yml | Existing | Push, PR, manual |
 | android-regression.yml | Existing | Push, PR, manual |
 | android-codeql.yml | Existing | Push, PR, manual |
-| android-native-integration.yml | Planned | Bounded push/PR, manual |
+| android-native-integration.yml | Implemented; authenticated run pending | Bounded push/PR, manual |
 | android-boot-test.yml | Planned | Scheduled/manual, optional bounded PR |
 | android-disk-integrity.yml | Planned | Bounded push/PR, scheduled/manual |
 | android-instrumentation.yml | Planned | Bounded push/PR, scheduled/manual |
