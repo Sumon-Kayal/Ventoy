@@ -226,7 +226,8 @@ static int verify_bootloader(const ventoy_android_block_io *io,
 static int verify_installation(
     const ventoy_android_block_io *io,
     const ventoy_android_install_options *options,
-    const ventoy_android_install_plan *plan) {
+    const ventoy_android_install_plan *plan,
+    const ventoy_android_boot_identity *identity) {
     if (!io || !options || !plan) return -EINVAL;
     if (!io->read) return -ENOSYS;
     ventoy_android_install_plan current = {0};
