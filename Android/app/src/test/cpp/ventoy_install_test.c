@@ -145,7 +145,98 @@ static void failures(void) {
     assert(run(true)==-EIO && result.destructive_started && stages==2);
     assert(result.stage==VENTOY_ANDROID_INSTALL_PARTITIONS);
 }
+static uint8_t full_core[2047*512];
+static ventoy_android_install_identity_options identified;
+static ventoy_android_install_identity_plan bound;
+
+static void identity_setup(ventoy_android_partition_style style) {
+    setup(style);
+    identified=(ventoy_android_install_identity_options){.options=options,
+        .identity={.policy=VENTOY_ANDROID_BOOT_UUID_INSTALL,.disk_uuid={0x82,0x17}}};
+    memset(full_core,0x37,sizeof full_core);
+    memset(mbr+384,0,16);
+    identified.options.boot.core_start_sector=style==VENTOY_ANDROID_GPT?34:1;
+    identified.options.boot.core_image=full_core;
+    identified.options.boot.core_image_size=
+        (2048-identified.options.boot.core_start_sector)*512;
+    if(style==VENTOY_ANDROID_GPT) {
+        mbr[92]=0x22;
+        full_core[500]=0x23;
+    }
+    assert(!ventoy_android_preflight_install_with_identity(&io,&identified,&bound));
+    assert(!writes && !flushes);
+    assert(!memcmp(bound.disk_uuid,identified.identity.disk_uuid,16));
+    plan=bound.layout;
+}
+static int identity_run(bool auth) {
+    return ventoy_android_install_with_identity(&io,&identified,&bound,auth,
+                                                progress,NULL,&result);
+}
+static void identity_success(ventoy_android_partition_style style) {
+    identity_setup(style);
+    uint64_t tail=plan.partitions.layout.efi_start+65536;
+    uint64_t end=DISK_SECTORS-(style==VENTOY_ANDROID_GPT?33:0);
+    memset(disk+tail,0xa5,(size_t)(end-tail)*512);
+    assert(!identity_run(true));
+    assert(result.status==0 && result.destructive_started);
+    assert(result.stage==VENTOY_ANDROID_INSTALL_COMPLETE && stages==7);
+    uint8_t expected[440];
+    memcpy(expected,mbr,sizeof expected);
+    memcpy(expected+384,bound.disk_uuid,16);
+    assert(!memcmp(disk[0],expected,sizeof expected));
+    assert(!memcmp(disk+identified.options.boot.core_start_sector,full_core,
+                   identified.options.boot.core_image_size));
+    for(uint64_t i=tail;i<end;++i)
+        for(unsigned j=0;j<512;++j) assert(disk[i][j]==0xa5);
+    ventoy_android_block_io ro=io;ro.write=NULL;ro.flush=NULL;
+    unsigned w=writes,f=flushes;
+    assert(!ventoy_android_verify_installation_with_identity(&ro,&identified,&bound));
+    const uint64_t sectors[]={0,0,identified.options.boot.core_start_sector,2047,
+        plan.partitions.layout.data_start,plan.partitions.layout.efi_start+65535};
+    const unsigned offsets[]={384,0,0,511,0,0};
+    for(unsigned i=0;i<sizeof sectors/sizeof sectors[0];++i) {
+        disk[sectors[i]][offsets[i]]^=1;
+        assert(ventoy_android_verify_installation_with_identity(&ro,&identified,&bound)!=0);
+        disk[sectors[i]][offsets[i]]^=1;
+    }
+    assert(!ventoy_android_verify_installation_with_identity(&ro,&identified,&bound));
+    assert(writes==w && flushes==f);
+}
+static void identity_failures(void) {
+    identity_setup(VENTOY_ANDROID_GPT);
+    unsigned r=reads;
+    assert(identity_run(false)==-EPERM && reads==r && !writes && !stages);
+    assert(!result.destructive_started);
+    bound.disk_uuid[0]^=1;
+    assert(identity_run(true)==-EINVAL && !writes && !result.destructive_started);
+    identity_setup(VENTOY_ANDROID_GPT);
+    bound.layout.exfat.fat_offset++;
+    assert(identity_run(true)==-EINVAL && !writes && !result.destructive_started);
+    identity_setup(VENTOY_ANDROID_MBR);
+    memset(identified.identity.disk_uuid,0,16);
+    assert(ventoy_android_preflight_install_with_identity(&io,&identified,&bound)!=0);
+    const uint8_t zero[16]={0};
+    assert(!memcmp(bound.disk_uuid,zero,16) && !writes && !flushes);
+    identity_setup(VENTOY_ANDROID_MBR);
+    stop=true;
+    assert(identity_run(true)==-ECANCELED && !writes && !result.destructive_started);
+    identity_setup(VENTOY_ANDROID_MBR);
+    cancel_stage=VENTOY_ANDROID_INSTALL_FORMAT;
+    assert(identity_run(true)==-ECANCELED && result.destructive_started);
+    assert(result.stage==VENTOY_ANDROID_INSTALL_FORMAT && stages==3);
+    identity_setup(VENTOY_ANDROID_GPT);
+    fail_write=1;
+    assert(identity_run(true)==-EIO && result.destructive_started);
+    assert(result.stage==VENTOY_ANDROID_INSTALL_PARTITIONS);
+    identity_setup(VENTOY_ANDROID_GPT);
+    fail_flush=1;
+    assert(identity_run(true)==-EIO && result.destructive_started);
+    assert(result.stage==VENTOY_ANDROID_INSTALL_PARTITIONS);
+}
 int main(void) {
+    identity_success(VENTOY_ANDROID_MBR);
+    identity_success(VENTOY_ANDROID_GPT);
+    identity_failures();
     success(VENTOY_ANDROID_MBR);
     success(VENTOY_ANDROID_GPT);
     failures();
