@@ -51,7 +51,7 @@ int ventoy_android_plan_partitions(const ventoy_android_block_io *io,
     return 0;
 }
 
-int ventoy_android_validate_partition_plan(const ventoy_android_block_io *io,
+int ventoy_android_validate_existing_partition_plan(const ventoy_android_block_io *io,
     const ventoy_android_partition_plan *plan) {
     if (!io || !plan || plan->disk_sectors != io->sector_count) return -EINVAL;
     ventoy_android_partition_options options = {
@@ -67,6 +67,12 @@ int ventoy_android_validate_partition_plan(const ventoy_android_block_io *io,
         a->data_sectors == b->efi_start - a->data_start &&
         a->efi_start == b->efi_start && a->efi_sectors == b->efi_sectors &&
         a->reserved_tail_sectors == b->reserved_tail_sectors ? 0 : -EINVAL;
+}
+
+int ventoy_android_validate_partition_plan(const ventoy_android_block_io *io,
+    const ventoy_android_partition_plan *plan) {
+    if (!plan || plan->layout.data_start != 2048) return -EINVAL;
+    return ventoy_android_validate_existing_partition_plan(io, plan);
 }
 
 static void mbr_entry(uint8_t *p, uint8_t active, uint8_t type,
