@@ -45,7 +45,8 @@ static int check_existing_scheme(const ventoy_android_block_io *io,
  * Does not require mutation callbacks or inspect the current disk scheme. */
 static int plan_installation(const ventoy_android_block_io *io,
                              const ventoy_android_install_options *options,
-                             ventoy_android_install_plan *plan) {
+                             ventoy_android_install_plan *plan,
+                             const ventoy_android_boot_identity *identity) {
     if (!io || !options || !plan) return -EINVAL;
     int rc = check_cancelled(io);
     if (rc) return rc;
@@ -55,23 +56,25 @@ static int plan_installation(const ventoy_android_block_io *io,
     if (rc) return rc;
     rc = ventoy_android_plan_exfat(io, &plan->partitions, &options->format, &plan->exfat);
     if (rc) return rc;
-    rc = ventoy_android_validate_boot_assets(io, &plan->partitions, &options->boot);
+    rc = identity ? ventoy_android_validate_boot_assets_with_identity(io, &plan->partitions, &options->boot, identity)
+                  : ventoy_android_validate_boot_assets(io, &plan->partitions, &options->boot);
     if (rc) return rc;
     rc = ventoy_android_validate_efi_assets(io, &plan->partitions, &options->efi);
     if (rc) return rc;
     return check_cancelled(io);
 }
 
-int ventoy_android_preflight_install(
+static int preflight_install(
     const ventoy_android_block_io *io,
     const ventoy_android_install_options *options,
-    ventoy_android_install_plan *plan) {
+    ventoy_android_install_plan *plan,
+    const ventoy_android_boot_identity *identity) {
     if (!plan) return -EINVAL;
     memset(plan, 0, sizeof *plan);
     if (!io || !options) return -EINVAL;
     if (!io->read || !io->write || !io->flush) return -ENOSYS;
     ventoy_android_install_plan candidate = {0};
-    int rc = plan_installation(io, options, &candidate);
+    int rc = plan_installation(io, options, &candidate, identity);
     if (rc) return rc;
     rc = check_existing_scheme(io, &candidate.partitions);
     if (rc) return rc;
@@ -114,14 +117,20 @@ static int enter_stage(const ventoy_android_block_io *io,
     return check_cancelled(io);
 }
 
-int ventoy_android_install(
+static int verify_installation(const ventoy_android_block_io *io,
+    const ventoy_android_install_options *options, const ventoy_android_install_plan *plan,
+    const ventoy_android_boot_identity *identity);
+
+static int install_internal(
     const ventoy_android_block_io *io,
     const ventoy_android_install_options *options,
     const ventoy_android_install_plan *plan,
     bool explicitly_authorized,
     ventoy_android_install_progress progress,
     void *progress_context,
-    ventoy_android_install_result *result) {
+    ventoy_android_install_result *result,
+    const ventoy_android_boot_identity *identity,
+    const uint8_t *approved_uuid) {
     ventoy_android_install_result state = {
         .stage = VENTOY_ANDROID_INSTALL_PREFLIGHT,
         .status = 0, .destructive_started = false
@@ -130,10 +139,14 @@ int ventoy_android_install(
     int rc;
     if (!explicitly_authorized) { rc = -EPERM; goto done; }
     if (!io || !options || !plan) { rc = -EINVAL; goto done; }
+    if (identity && (!approved_uuid || identity->policy != VENTOY_ANDROID_BOOT_UUID_INSTALL ||
+        memcmp(identity->disk_uuid, approved_uuid, VENTOY_ANDROID_BOOT_UUID_BYTES))) {
+        rc = -EINVAL; goto done;
+    }
     rc = enter_stage(io, &state, VENTOY_ANDROID_INSTALL_PREFLIGHT,
                      progress, progress_context);
     if (rc) goto done;
-    rc = ventoy_android_preflight_install(io, options, &current);
+    rc = preflight_install(io, options, &current, identity);
     if (rc) goto done;
     if (!same_plan(plan, &current)) { rc = -EINVAL; goto done; }
 
@@ -160,13 +173,14 @@ int ventoy_android_install(
     rc = enter_stage(io, &state, VENTOY_ANDROID_INSTALL_BOOTLOADER,
                      progress, progress_context);
     if (rc) goto done;
-    rc = ventoy_android_install_bootloader(io, &current.partitions, &options->boot, true);
+    rc = identity ? ventoy_android_install_bootloader_with_identity(io, &current.partitions, &options->boot, identity, true)
+                  : ventoy_android_install_bootloader(io, &current.partitions, &options->boot, true);
     if (rc) goto done;
 
     rc = enter_stage(io, &state, VENTOY_ANDROID_INSTALL_VERIFY,
                      progress, progress_context);
     if (rc) goto done;
-    rc = ventoy_android_verify_installation(io, options, &current);
+    rc = verify_installation(io, options, &current, identity);
     if (rc) goto done;
     rc = check_cancelled(io);
     if (rc) goto done;
@@ -182,11 +196,16 @@ done:
 /* Bootloader installation replaces only the first 440 MBR bytes.
  * Disk signature and partition metadata are not part of the template. */
 static int verify_bootloader(const ventoy_android_block_io *io,
-                             const ventoy_android_boot_assets *assets) {
+                             const ventoy_android_boot_assets *assets,
+                             const ventoy_android_boot_identity *identity) {
     uint8_t actual[32u * 512u];
     int rc = ventoy_android_read(io, 0, 1, actual);
     if (rc) return rc;
-    if (memcmp(actual, assets->mbr_template, 440)) return -EIO;
+    uint8_t expected[VENTOY_ANDROID_BOOT_BOOTSTRAP_BYTES];
+    memcpy(expected, assets->mbr_template, sizeof expected);
+    if (identity) memcpy(expected + VENTOY_ANDROID_BOOT_UUID_OFFSET,
+                         identity->disk_uuid, VENTOY_ANDROID_BOOT_UUID_BYTES);
+    if (memcmp(actual, expected, sizeof expected)) return -EIO;
     if (actual[510] != 0x55 || actual[511] != 0xaa) return -EIO;
     const uint64_t sectors = assets->core_image_size / 512u;
     for (uint64_t offset = 0; offset < sectors;) {
@@ -204,14 +223,14 @@ static int verify_bootloader(const ventoy_android_block_io *io,
     return check_cancelled(io);
 }
 
-int ventoy_android_verify_installation(
+static int verify_installation(
     const ventoy_android_block_io *io,
     const ventoy_android_install_options *options,
     const ventoy_android_install_plan *plan) {
     if (!io || !options || !plan) return -EINVAL;
     if (!io->read) return -ENOSYS;
     ventoy_android_install_plan current = {0};
-    int rc = plan_installation(io, options, &current);
+    int rc = plan_installation(io, options, &current, identity);
     if (rc) return rc;
     if (!same_plan(plan, &current)) return -EINVAL;
 
@@ -236,5 +255,60 @@ int ventoy_android_verify_installation(
     if (rc) return rc;
     rc = check_cancelled(io);
     if (rc) return rc;
-    return verify_bootloader(io, &options->boot);
+    return verify_bootloader(io, &options->boot, identity);
+}
+
+int ventoy_android_preflight_install(const ventoy_android_block_io *io,
+    const ventoy_android_install_options *options, ventoy_android_install_plan *plan) {
+    return preflight_install(io, options, plan, NULL);
+}
+
+int ventoy_android_install(const ventoy_android_block_io *io,
+    const ventoy_android_install_options *options, const ventoy_android_install_plan *plan,
+    bool authorized, ventoy_android_install_progress progress, void *context,
+    ventoy_android_install_result *result) {
+    return install_internal(io, options, plan, authorized, progress, context, result, NULL, NULL);
+}
+
+int ventoy_android_verify_installation(const ventoy_android_block_io *io,
+    const ventoy_android_install_options *options, const ventoy_android_install_plan *plan) {
+    return verify_installation(io, options, plan, NULL);
+}
+
+int ventoy_android_preflight_install_with_identity(const ventoy_android_block_io *io,
+    const ventoy_android_install_identity_options *options,
+    ventoy_android_install_identity_plan *plan) {
+    if (!plan) return -EINVAL;
+    memset(plan, 0, sizeof *plan);
+    if (!options || options->identity.policy != VENTOY_ANDROID_BOOT_UUID_INSTALL)
+        return -EINVAL;
+    int rc = preflight_install(io, &options->options, &plan->layout, &options->identity);
+    if (rc) return rc;
+    memcpy(plan->disk_uuid, options->identity.disk_uuid, sizeof plan->disk_uuid);
+    return 0;
+}
+
+int ventoy_android_install_with_identity(const ventoy_android_block_io *io,
+    const ventoy_android_install_identity_options *options,
+    const ventoy_android_install_identity_plan *plan, bool authorized,
+    ventoy_android_install_progress progress, void *context,
+    ventoy_android_install_result *result) {
+    if (!authorized || !options || !plan) {
+        int rc = authorized ? -EINVAL : -EPERM;
+        if (result) *result = (ventoy_android_install_result){
+            .stage = VENTOY_ANDROID_INSTALL_PREFLIGHT, .status = rc,
+            .destructive_started = false};
+        return rc;
+    }
+    return install_internal(io, &options->options, &plan->layout, authorized,
+        progress, context, result, &options->identity, plan->disk_uuid);
+}
+
+int ventoy_android_verify_installation_with_identity(const ventoy_android_block_io *io,
+    const ventoy_android_install_identity_options *options,
+    const ventoy_android_install_identity_plan *plan) {
+    if (!options || !plan || options->identity.policy != VENTOY_ANDROID_BOOT_UUID_INSTALL ||
+        memcmp(options->identity.disk_uuid, plan->disk_uuid, sizeof plan->disk_uuid))
+        return -EINVAL;
+    return verify_installation(io, &options->options, &plan->layout, &options->identity);
 }
