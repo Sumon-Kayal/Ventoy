@@ -264,6 +264,21 @@ static int update_internal(const ventoy_android_block_io *io,
     rc=identity ? ventoy_android_install_bootloader_with_identity(&bounded,&current.partitions,&options->boot,identity,true)
         : ventoy_android_install_bootloader(&bounded,&current.partitions,&options->boot,true);
     if (rc) goto done;
+    if (current.partitions.layout.style==VENTOY_ANDROID_MBR) {
+        uint8_t sector[512], actual[512];
+        rc=ventoy_android_read(io,0,1,sector);
+        if (rc) goto done;
+        if (sector[446]!=0x80) {
+            sector[446]=0x80;
+            rc=ventoy_android_write(io,0,1,sector);
+            if (rc) goto done;
+            rc=ventoy_android_flush(io);
+            if (rc) goto done;
+            rc=ventoy_android_read(io,0,1,actual);
+            if (rc) goto done;
+            if (memcmp(sector,actual,sizeof sector)) {rc=-EIO;goto done;}
+        }
+    }
     rc=update_stage(io,&state,VENTOY_ANDROID_UPDATE_VERIFY,progress,progress_context);
     if (rc) goto done;
     rc=verify_update(io,options,&current,identity,uuid);
