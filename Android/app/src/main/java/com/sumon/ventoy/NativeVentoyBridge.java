@@ -374,4 +374,137 @@ final class NativeVentoyBridge {
             OperationListener listener,long[] config,char[] label,byte[] mbr,byte[] core,
             byte[] efi,byte[] digest,byte[] guids,long[] plan,boolean authorized,int[] result)
             throws IOException;
+
+    static final class UpdateConfiguration {
+        final String targetVersion;
+        final boolean secureBoot;
+        UpdateConfiguration(String targetVersion, boolean secureBoot) {
+            if (targetVersion == null || !targetVersion.matches("[0-9][A-Za-z0-9._-]{0,62}"))
+                throw new IllegalArgumentException("Invalid target Ventoy version");
+            this.targetVersion=targetVersion;
+            this.secureBoot=secureBoot;
+        }
+    }
+
+    enum UpdateStage { PREFLIGHT, EFI, BOOTLOADER, VERIFY, COMPLETE }
+
+    static final class UpdatePlan {
+        private final ScsiBlockDevice device;
+        private final UpdateConfiguration configuration;
+        private final InstallationAssets assets;
+        private final long[] metadata;
+        private final String[] versions;
+        private final byte[] digest;
+        final InstallationInfo installed;
+        final long diskSectors;
+        final boolean efiSystemType;
+        final String targetVersion;
+        final boolean targetSecureBoot;
+
+        private UpdatePlan(ScsiBlockDevice device, UpdateConfiguration configuration,
+                InstallationAssets assets, long[] metadata, String[] versions, byte[] digest)
+                throws IOException {
+            this.device=device;
+            this.configuration=configuration;
+            this.assets=assets;
+            this.metadata=metadata.clone();
+            this.versions=versions.clone();
+            this.digest=digest.clone();
+            diskSectors=metadata[0];
+            targetVersion=configuration.targetVersion;
+            targetSecureBoot=configuration.secureBoot;
+            efiSystemType=metadata[2]==1;
+            if (metadata[10]!=1 || metadata[11]!=0 || diskSectors!=device.getBlockCount()
+                    || diskSectors<=0 || (metadata[2]!=0 && metadata[2]!=1)
+                    || metadata[9]!=(targetSecureBoot?1:0)
+                    || !targetVersion.equals(versions[1])
+                    || !java.security.MessageDigest.isEqual(assets.digest,digest))
+                throw new IOException("Invalid native update plan");
+            installed=new InstallationInfo(versions[0],new long[]{
+                    metadata[1],metadata[3],metadata[4],metadata[5],
+                    metadata[6],metadata[7],metadata[8]},diskSectors);
+            if (installed.secureBoot==SecureBootStatus.UNKNOWN)
+                throw new IOException("Unknown installed Secure Boot configuration");
+        }
+    }
+
+    static final class UpdateFailure extends IOException {
+        final int nativeStatus;
+        final UpdateStage stage;
+        final boolean destructiveStarted;
+        UpdateFailure(int status,int stage,boolean destructiveStarted,Throwable cause) {
+            super("Native update failed: "+status
+                    +(destructiveStarted?"; disk contents may have changed":""),cause);
+            this.nativeStatus=status;
+            this.stage=stage>=0 && stage<UpdateStage.values().length
+                    ?UpdateStage.values()[stage]:null;
+            this.destructiveStarted=destructiveStarted;
+        }
+    }
+
+    /** Read-only planning. Caller retains exclusive access to the same physical device. */
+    static UpdatePlan preflightUpdate(ScsiBlockDevice device,UpdateConfiguration config,
+            InstallationAssets assets,OperationListener listener) throws IOException {
+        checkOperationDevice(device);
+        Objects.requireNonNull(config,"configuration");
+        Objects.requireNonNull(assets,"assets");
+        NativeListener callbacks=new NativeListener(listener);
+        if (callbacks.isCancelled()) throw new IOException("Update cancelled");
+        long[] metadata=new long[12];
+        String[] versions=new String[2];
+        byte[] digest=new byte[32];
+        int rc;
+        try {
+            rc=preflightUpdateNative(device,callbacks,config.targetVersion,assets.coreStart,
+                    config.secureBoot?1:0,assets.mbr,assets.core,assets.efi,assets.digest,
+                    metadata,versions,digest);
+        } catch (UnsatisfiedLinkError e) {
+            throw new IOException("Native update preflight unavailable",e);
+        }
+        if (rc!=0) throw new UpdateFailure(rc,0,false,null);
+        if (callbacks.isCancelled()) throw new IOException("Update cancelled");
+        return new UpdatePlan(device,config,assets,metadata,versions,digest);
+    }
+
+    /** Internal only. Explicit user authorization must refer to this plan.
+     * Native preflight rechecks geometry, versions, Secure Boot and EFI digest.
+     * No automatic retry or rollback is performed. */
+    static void update(ScsiBlockDevice device,UpdatePlan plan,boolean authorized,
+            OperationListener listener) throws IOException {
+        if (!authorized) throw new SecurityException("Update authorization required");
+        checkOperationDevice(device);
+        Objects.requireNonNull(plan,"plan");
+        if (plan.device!=device || plan.diskSectors!=device.getBlockCount())
+            throw new IllegalArgumentException("Update plan device mismatch");
+        NativeListener callbacks=new NativeListener(listener);
+        if (callbacks.isCancelled()) throw new IOException("Update cancelled");
+        InstallationAssets a=plan.assets;
+        UpdateConfiguration c=plan.configuration;
+        int[] result={-1,0,0};
+        int rc;
+        try {
+            rc=updateNative(device,callbacks,c.targetVersion,a.coreStart,c.secureBoot?1:0,
+                    a.mbr,a.core,a.efi,a.digest,plan.metadata.clone(),plan.versions.clone(),
+                    plan.digest.clone(),true,result);
+        } catch (UnsatisfiedLinkError e) {
+            throw new IOException("Native update binding unavailable",e);
+        } catch (IOException | RuntimeException e) {
+            throw new UpdateFailure(result[1]!=0?result[1]:-5,result[0],
+                    result[0]<0 || result[2]!=0,e);
+        }
+        if (rc!=0 || result[1]!=0 || result[0]!=UpdateStage.COMPLETE.ordinal())
+            throw new UpdateFailure(rc!=0?rc:result[1]!=0?result[1]:-5,
+                    result[0],result[0]<0 || result[2]!=0,null);
+    }
+
+    private static native int preflightUpdateNative(ScsiBlockDevice device,
+            OperationListener listener,String version,long coreStart,int secure,
+            byte[] mbr,byte[] core,byte[] efi,byte[] digest,long[] plan,
+            String[] versions,byte[] planDigest) throws IOException;
+
+    private static native int updateNative(ScsiBlockDevice device,
+            OperationListener listener,String version,long coreStart,int secure,
+            byte[] mbr,byte[] core,byte[] efi,byte[] digest,long[] plan,
+            String[] versions,byte[] planDigest,boolean authorized,int[] result)
+            throws IOException;
 }
