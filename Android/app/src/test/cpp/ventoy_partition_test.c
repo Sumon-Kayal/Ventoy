@@ -156,7 +156,12 @@ int main(void) {
     assert(ventoy_android_plan_partitions(&io, &options, &bad) != 0);
     io.sector_count = SECTORS;
     assert(ventoy_android_plan_partitions(&io, &options, &bad) == 0);
-    assert(write_plan(&io, &bad, true) != 0 && f.writes == writes);
+    assert(write_plan(&io, &bad, false) == -EPERM && f.writes == writes);
+    assert(write_plan(&io, &bad, true) == 0 && f.writes > writes);
+    check_layout(&io, &bad);
+    const uint8_t blank[512]={0};
+    for(unsigned i=1;i<34;++i) assert(!memcmp(f.head[i],blank,512));
+    for(unsigned i=0;i<33;++i) assert(!memcmp(f.tail[i],blank,512));
 
     memset(&f, 0, sizeof f);
     f.fail_write = 2;
