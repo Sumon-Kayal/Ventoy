@@ -479,6 +479,22 @@ public class MainActivity extends Activity {
                         }).setNegativeButton(android.R.string.cancel,(d,w)->{if(current()){cancelled=true;controller.approveNative(approval,false);}})
                         .setOnCancelListener(d->{if(current()){cancelled=true;controller.approveNative(approval,false);}}).create();
                 nativeConfirmation.show();
+                final AlertDialog dialog=nativeConfirmation;
+                nativeHandler.post(new Runnable(){
+                    @Override public void run(){
+                        if(!current() || !activityStarted || nativeConfirmation!=dialog || !dialog.isShowing()) return;
+                        long remaining=controller.remainingConfirmationMillis(approval);
+                        if(remaining<=0){
+                            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                            dialog.setTitle(getString(R.string.native_plan_expired));
+                            controller.approveNative(approval,false);
+                            return;
+                        }
+                        dialog.setTitle(getString(R.string.native_plan_title)+" ("+
+                                java.text.NumberFormat.getIntegerInstance().format((remaining+999)/1000)+" s)");
+                        nativeHandler.postDelayed(this,Math.min(250L,remaining));
+                    }
+                });
             }
             public void onProgress(String stage){
                 if(current() && activityStarted && liveInstallation!=null) liveInstallation.stage(stage);
