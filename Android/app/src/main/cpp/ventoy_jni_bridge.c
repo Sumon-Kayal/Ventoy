@@ -115,3 +115,39 @@ Java_com_sumon_ventoy_NativeVentoyBridge_writeNative(
     };
     return ventoy_android_write(&io, (uint64_t)lba, (uint32_t)count, buffer);
 }
+
+static int java_flush(void *opaque) {
+    java_block_context *ctx = opaque;
+    JNIEnv *env = ctx->env;
+    (*env)->CallVoidMethod(env, ctx->device, ctx->read);
+    return (*env)->ExceptionCheck(env) ? -EIO : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_sumon_ventoy_NativeVentoyBridge_flushNative(
+        JNIEnv *env, jclass clazz, jobject device) {
+    (void)clazz;
+    if (!device) return -EINVAL;
+    jclass type = (*env)->GetObjectClass(env, device);
+    if (!type) return -EIO;
+    jmethodID blocks = (*env)->GetMethodID(env, type, "getBlockCount", "()J");
+    if (!blocks) return -EIO;
+    jmethodID size = (*env)->GetMethodID(env, type, "getBlockSize", "()I");
+    if (!size) return -EIO;
+    jmethodID flush = (*env)->GetMethodID(env, type, "flushCache", "()V");
+    if (!flush) return -EIO;
+    jlong sectors = (*env)->CallLongMethod(env, device, blocks);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    jint sector_size = (*env)->CallIntMethod(env, device, size);
+    if ((*env)->ExceptionCheck(env)) return -EIO;
+    if (sectors <= 0 || sector_size != 512) return -EINVAL;
+    java_block_context ctx = {env, device, flush};
+    ventoy_android_block_io io = {
+        .context = &ctx,
+        .sector_count = (uint64_t)sectors,
+        .sector_size = (uint32_t)sector_size,
+        .flush = java_flush
+    };
+    /* Do not reject cancellation: completed writes may need flushing. */
+    return ventoy_android_flush(&io);
+}
