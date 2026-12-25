@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "fat_filelib.h"
+#include "fat_access.h"
 
 struct ventoy_android_fat_session {
     ventoy_android_fat_adapter adapter;
