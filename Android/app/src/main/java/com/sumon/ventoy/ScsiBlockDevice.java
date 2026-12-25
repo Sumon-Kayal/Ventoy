@@ -119,6 +119,8 @@ public final class ScsiBlockDevice {
             throw new IllegalArgumentException("Destination too small");
         int maxBlocks = 16384 / blockSize;
         while (count > 0) {
+            if (Thread.currentThread().isInterrupted())
+                throw new IOException("Read cancelled");
             int chunk = Math.min(count, maxBlocks);
             boolean extended = first > 0xffffffffL || chunk - 1L > 0xffffffffL - first;
             ByteBuffer cdb = ByteBuffer.allocate(extended ? 16 : 10).order(ByteOrder.BIG_ENDIAN);
