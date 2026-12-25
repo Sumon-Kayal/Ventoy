@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="screen_background">#10151D</color>
+    <color name="screen_surface">#1C2430</color>
+    <color name="screen_outline">#3D4958</color>
+    <color name="screen_secondary_text">#B9C5D4</color>
+    <color name="primary_action_background">#90CAF9</color>
+    <color name="primary_action_text">#102339</color>
+    <color name="disabled_action_background">#303B49</color>
+    <color name="disabled_action_text">#B1BBC9</color>
+</resources>
