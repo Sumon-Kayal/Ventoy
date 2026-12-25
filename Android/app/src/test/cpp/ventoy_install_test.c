@@ -138,7 +138,8 @@ static void failures(void) {
     assert(run(true)==-ECANCELED && result.destructive_started);
     assert(result.stage==VENTOY_ANDROID_INSTALL_FORMAT && stages==3);
     setup(VENTOY_ANDROID_MBR);fail_read=reads+1;
-    assert(run(true)==-EIO && !writes && !result.destructive_started);
+    assert(run(true)==-EIO && !writes && result.destructive_started);
+    assert(result.stage==VENTOY_ANDROID_INSTALL_PARTITIONS);
     setup(VENTOY_ANDROID_GPT);fail_write=1;
     assert(run(true)==-EIO && result.destructive_started && stages==2);
     setup(VENTOY_ANDROID_GPT);fail_flush=1;
