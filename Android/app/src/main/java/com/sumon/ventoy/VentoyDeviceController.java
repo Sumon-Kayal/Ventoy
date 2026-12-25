@@ -13,6 +13,15 @@ public final class VentoyDeviceController implements AutoCloseable {
     public interface Callback {
         void onSuccess(VentoyDeviceInspector.Result result);
         void onError(String message);
+
+        /** Native metadata is optional; the legacy result remains heuristic.
+         * A warning means native identification was not completed.
+         */
+        default void onInspection(VentoyDeviceInspector.Result result,
+                                  NativeVentoyBridge.InstallationInfo metadata,
+                                  String warning) {
+            onSuccess(result);
+        }
     }
 
     private final UsbManager manager;
@@ -63,16 +72,35 @@ public final class VentoyDeviceController implements AutoCloseable {
                         if (closed || Thread.currentThread().isInterrupted()) return;
                         if (!devices.hasPermission(selected)) throw new java.io.IOException("USB device disconnected or permission lost");
                         VentoyDeviceInspector.Result result;
+                        NativeVentoyBridge.InstallationInfo nativeInfo = null;
+                        String nativeWarning = null;
                         try (UsbOperationLease lease = new UsbOperationLease();
                              UsbMassStorageTransport transport = openAvailableTransport(selected, false)) {
-                            result = VentoyDeviceInspector.inspect(new ScsiBlockDevice(transport));
+                            ScsiBlockDevice disk = new ScsiBlockDevice(transport);
+                            result = VentoyDeviceInspector.inspect(disk);
+                            if (result.status == VentoyDeviceInspector.Status.POSSIBLE_VENTOY) {
+                                try {
+                                    nativeInfo = NativeVentoyBridge.inspect(disk);
+                                } catch (java.io.IOException failure) {
+                                    if (closed || Thread.currentThread().isInterrupted()
+                                            || !isAttached(selected) || !devices.hasPermission(selected))
+                                        throw failure;
+                                    nativeWarning = failure.getMessage() == null
+                                            ? "Native Ventoy identification failed" : failure.getMessage();
+                                }
+                            }
+                            if (closed || Thread.currentThread().isInterrupted())
+                                throw new java.io.IOException("USB inspection cancelled");
                         }
+                        final NativeVentoyBridge.InstallationInfo metadata = nativeInfo;
+                        final String warning = nativeWarning;
                         main.post(() -> {
                             if (closed) return;
                             busy = false;
                             inspection = null;
-                            if (!devices.hasPermission(selected)) callback.onError("USB device disconnected or permission lost");
-                            else callback.onSuccess(result);
+                            if (!isAttached(selected) || !devices.hasPermission(selected))
+                                callback.onError("USB device disconnected or permission lost");
+                            else callback.onInspection(result, metadata, warning);
                         });
                     } catch (Exception e) {
                         main.post(() -> {
