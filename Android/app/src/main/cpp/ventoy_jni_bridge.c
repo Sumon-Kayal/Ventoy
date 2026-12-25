@@ -345,7 +345,7 @@ static int decode_install(JNIEnv *env,jlongArray config,jcharArray label,
     int rc=copy_asset(env,mbr,512,512,&a->mbr,&o->boot.mbr_template_size);
     if (rc) return rc;
     o->boot.mbr_template=a->mbr;
-    rc=copy_asset(env,core,512,2040u*512u,&a->core,&o->boot.core_image_size);
+    rc=copy_asset(env,core,512,VENTOY_ANDROID_BOOT_MBR_CORE_SECTORS*VENTOY_ANDROID_BOOT_SECTOR_BYTES,&a->core,&o->boot.core_image_size);
     if (rc) return rc;
     o->boot.core_image=a->core;
     rc=copy_asset(env,efi,VENTOY_ANDROID_EFI_IMAGE_BYTES,VENTOY_ANDROID_EFI_IMAGE_BYTES,
@@ -372,26 +372,41 @@ static void encode_plan(const ventoy_android_install_plan *p,jlong v[INSTALL_PLA
 static jint installation_call(JNIEnv *env,jobject device,jobject listener,
     jlongArray config,jcharArray label,jbyteArray mbr,jbyteArray core,jbyteArray efi,
     jbyteArray digest,jbyteArray guids,jlongArray plan_array,jintArray result_array,
-    bool execute,bool authorized) {
+    bool execute,bool authorized,jbyteArray uuid,jbyteArray plan_uuid) {
+    bool identity=uuid || plan_uuid;
     if (execute && !authorized) return -EPERM;
     if (!plan_array || (*env)->GetArrayLength(env,plan_array)!=INSTALL_PLAN_FIELDS ||
         (execute && (!result_array || (*env)->GetArrayLength(env,result_array)!=3)))
         return -EINVAL;
+    if (identity && (!uuid || !plan_uuid ||
+        (*env)->GetArrayLength(env,uuid)!=VENTOY_ANDROID_BOOT_UUID_BYTES ||
+        (*env)->GetArrayLength(env,plan_uuid)!=VENTOY_ANDROID_BOOT_UUID_BYTES)) return -EINVAL;
     install_context ctx={0};
     install_assets assets={0};
     ventoy_android_block_io io;
     ventoy_android_install_plan plan;
+    ventoy_android_install_identity_options identified={0};
+    ventoy_android_install_identity_plan bound={0};
     ventoy_android_install_result result={.stage=VENTOY_ANDROID_INSTALL_PREFLIGHT};
     int rc=init_install_io(env,device,listener,&ctx,&io);
     if (rc) goto cleanup;
     rc=decode_install(env,config,label,mbr,core,efi,digest,guids,&assets);
     if (rc) goto cleanup;
-    rc=ventoy_android_preflight_install(&io,&assets.options,&plan);
+    if (identity) {
+        identified.options=assets.options;
+        identified.identity.policy=VENTOY_ANDROID_BOOT_UUID_INSTALL;
+        (*env)->GetByteArrayRegion(env,uuid,0,VENTOY_ANDROID_BOOT_UUID_BYTES,(jbyte *)identified.identity.disk_uuid);
+        if ((*env)->ExceptionCheck(env)) {rc=-EIO;goto cleanup;}
+        rc=ventoy_android_preflight_install_with_identity(&io,&identified,&bound);
+        if (!rc) plan=bound.layout;
+    } else rc=ventoy_android_preflight_install(&io,&assets.options,&plan);
     if (rc) goto cleanup;
     jlong actual[INSTALL_PLAN_FIELDS];
     encode_plan(&plan,actual);
     if (!execute) {
         (*env)->SetLongArrayRegion(env,plan_array,0,INSTALL_PLAN_FIELDS,actual);
+        if (identity && !(*env)->ExceptionCheck(env))
+            (*env)->SetByteArrayRegion(env,plan_uuid,0,VENTOY_ANDROID_BOOT_UUID_BYTES,(const jbyte *)bound.disk_uuid);
         if ((*env)->ExceptionCheck(env)) rc=-EIO;
         goto cleanup;
     }
@@ -399,7 +414,13 @@ static jint installation_call(JNIEnv *env,jobject device,jobject listener,
     (*env)->GetLongArrayRegion(env,plan_array,0,INSTALL_PLAN_FIELDS,supplied);
     if ((*env)->ExceptionCheck(env)) {rc=-EIO;goto cleanup;}
     if (memcmp(actual,supplied,sizeof actual)) {rc=-EINVAL;goto cleanup;}
-    rc=ventoy_android_install(&io,&assets.options,&plan,true,install_progress,&ctx,&result);
+    if (identity) {
+        uint8_t supplied_uuid[VENTOY_ANDROID_BOOT_UUID_BYTES];
+        (*env)->GetByteArrayRegion(env,plan_uuid,0,sizeof supplied_uuid,(jbyte *)supplied_uuid);
+        if ((*env)->ExceptionCheck(env)) {rc=-EIO;goto cleanup;}
+        if (memcmp(supplied_uuid,bound.disk_uuid,sizeof supplied_uuid)) {rc=-EINVAL;goto cleanup;}
+        rc=ventoy_android_install_with_identity(&io,&identified,&bound,true,install_progress,&ctx,&result);
+    } else rc=ventoy_android_install(&io,&assets.options,&plan,true,install_progress,&ctx,&result);
 cleanup:
     free(assets.mbr);free(assets.core);free(assets.efi);
     if (ctx.failure && !rc) rc=-EIO;
@@ -420,7 +441,7 @@ Java_com_sumon_ventoy_NativeVentoyBridge_preflightInstallNative(
     jbyteArray guids,jlongArray plan) {
     (void)clazz;
     return installation_call(env,device,listener,config,label,mbr,core,efi,digest,guids,
-                             plan,NULL,false,false);
+                             plan,NULL,false,false,NULL,NULL);
 }
 JNIEXPORT jint JNICALL
 Java_com_sumon_ventoy_NativeVentoyBridge_installNative(
@@ -429,7 +450,7 @@ Java_com_sumon_ventoy_NativeVentoyBridge_installNative(
     jbyteArray guids,jlongArray plan,jboolean authorized,jintArray result) {
     (void)clazz;
     return installation_call(env,device,listener,config,label,mbr,core,efi,digest,guids,
-                             plan,result,true,authorized==JNI_TRUE);
+                             plan,result,true,authorized==JNI_TRUE,NULL,NULL);
 }
 
 #include "ventoy_update.h"
@@ -457,7 +478,7 @@ static int decode_update(JNIEnv *env,jstring version,jlong core_start,jint secur
     int rc=copy_asset(env,mbr,512,512,&a->mbr,&a->options.boot.mbr_template_size);
     if (rc) return rc;
     a->options.boot.mbr_template=a->mbr;
-    rc=copy_asset(env,core,512,2040u*512u,&a->core,&a->options.boot.core_image_size);
+    rc=copy_asset(env,core,512,VENTOY_ANDROID_BOOT_MBR_CORE_SECTORS*VENTOY_ANDROID_BOOT_SECTOR_BYTES,&a->core,&a->options.boot.core_image_size);
     if (rc) return rc;
     a->options.boot.core_image=a->core;
     rc=copy_asset(env,efi,VENTOY_ANDROID_EFI_IMAGE_BYTES,VENTOY_ANDROID_EFI_IMAGE_BYTES,
@@ -500,7 +521,7 @@ static int compare_java_version(JNIEnv *env,jobjectArray versions,jsize index,co
 static jint update_call(JNIEnv *env,jobject device,jobject listener,jstring version,
     jlong core_start,jint secure,jbyteArray mbr,jbyteArray core,jbyteArray efi,
     jbyteArray digest,jlongArray plan_array,jobjectArray versions,jbyteArray plan_digest,
-    jintArray result_array,bool execute,bool authorized) {
+    jintArray result_array,bool execute,bool authorized,jbyteArray plan_uuid) {
     if (execute && !authorized) return -EPERM;
     if (!plan_array || !versions || !plan_digest ||
         (*env)->GetArrayLength(env,plan_array)!=UPDATE_PLAN_FIELDS ||
@@ -508,16 +529,24 @@ static jint update_call(JNIEnv *env,jobject device,jobject listener,jstring vers
         (*env)->GetArrayLength(env,plan_digest)!=32 ||
         (execute && (!result_array || (*env)->GetArrayLength(env,result_array)!=3)))
         return -EINVAL;
+    if (plan_uuid && (*env)->GetArrayLength(env,plan_uuid)!=VENTOY_ANDROID_BOOT_UUID_BYTES) return -EINVAL;
     install_context ctx={0};
     update_assets assets={0};
     ventoy_android_block_io io;
     ventoy_android_update_plan plan;
+    ventoy_android_update_identity_options identified={0};
+    ventoy_android_update_identity_plan bound={0};
     ventoy_android_update_result result={.stage=VENTOY_ANDROID_UPDATE_PREFLIGHT};
     int rc=init_install_io(env,device,listener,&ctx,&io);
     if (rc) goto cleanup;
     rc=decode_update(env,version,core_start,secure,mbr,core,efi,digest,&assets);
     if (rc) goto cleanup;
-    rc=ventoy_android_preflight_update(&io,&assets.options,&plan);
+    if (plan_uuid) {
+        identified.options=assets.options;
+        identified.identity.policy=VENTOY_ANDROID_BOOT_UUID_PRESERVE;
+        rc=ventoy_android_preflight_update_with_identity(&io,&identified,&bound);
+        if (!rc) plan=bound.update;
+    } else rc=ventoy_android_preflight_update(&io,&assets.options,&plan);
     if (rc) goto cleanup;
     jlong actual[UPDATE_PLAN_FIELDS];
     encode_update_plan(&plan,actual);
@@ -533,6 +562,8 @@ static jint update_call(JNIEnv *env,jobject device,jobject listener,jstring vers
             (*env)->SetObjectArrayElement(env,versions,1,target);
         if (!(*env)->ExceptionCheck(env))
             (*env)->SetByteArrayRegion(env,plan_digest,0,32,(const jbyte *)plan.target_efi_sha256);
+        if (plan_uuid && !(*env)->ExceptionCheck(env))
+            (*env)->SetByteArrayRegion(env,plan_uuid,0,VENTOY_ANDROID_BOOT_UUID_BYTES,(const jbyte *)bound.disk_uuid);
         (*env)->DeleteLocalRef(env,installed);
         (*env)->DeleteLocalRef(env,target);
         if ((*env)->ExceptionCheck(env)) rc=-EIO;
@@ -550,7 +581,13 @@ static jint update_call(JNIEnv *env,jobject device,jobject listener,jstring vers
     if (rc) goto cleanup;
     rc=compare_java_version(env,versions,1,plan.target_version);
     if (rc) goto cleanup;
-    rc=ventoy_android_update(&io,&assets.options,&plan,true,update_progress,&ctx,&result);
+    if (plan_uuid) {
+        uint8_t supplied_uuid[VENTOY_ANDROID_BOOT_UUID_BYTES];
+        (*env)->GetByteArrayRegion(env,plan_uuid,0,sizeof supplied_uuid,(jbyte *)supplied_uuid);
+        if ((*env)->ExceptionCheck(env)) {rc=-EIO;goto cleanup;}
+        if (memcmp(supplied_uuid,bound.disk_uuid,sizeof supplied_uuid)) {rc=-EINVAL;goto cleanup;}
+        rc=ventoy_android_update_with_identity(&io,&identified,&bound,true,update_progress,&ctx,&result);
+    } else rc=ventoy_android_update(&io,&assets.options,&plan,true,update_progress,&ctx,&result);
 cleanup:
     free(assets.mbr);free(assets.core);free(assets.efi);
     if (ctx.failure && !rc) rc=-EIO;
@@ -571,7 +608,7 @@ Java_com_sumon_ventoy_NativeVentoyBridge_preflightUpdateNative(
     jbyteArray digest,jlongArray plan,jobjectArray versions,jbyteArray plan_digest) {
     (void)clazz;
     return update_call(env,device,listener,version,core_start,secure,mbr,core,efi,digest,
-                       plan,versions,plan_digest,NULL,false,false);
+                       plan,versions,plan_digest,NULL,false,false,NULL);
 }
 JNIEXPORT jint JNICALL
 Java_com_sumon_ventoy_NativeVentoyBridge_updateNative(
@@ -581,5 +618,53 @@ Java_com_sumon_ventoy_NativeVentoyBridge_updateNative(
     jboolean authorized,jintArray result) {
     (void)clazz;
     return update_call(env,device,listener,version,core_start,secure,mbr,core,efi,digest,
-                       plan,versions,plan_digest,result,true,authorized==JNI_TRUE);
+                       plan,versions,plan_digest,result,true,authorized==JNI_TRUE,NULL);
+}
+
+/* Identity-aware entry points retain legacy geometry arrays and carry the
+ * approved raw UUID separately. Outputs are valid only on success. */
+JNIEXPORT jint JNICALL
+Java_com_sumon_ventoy_NativeVentoyBridge_preflightInstallWithIdentityNative(
+    JNIEnv *env,jclass clazz,jobject device,jobject listener,jlongArray config,
+    jcharArray label,jbyteArray mbr,jbyteArray core,jbyteArray efi,jbyteArray digest,
+    jbyteArray guids,jlongArray plan,jbyteArray uuid,jbyteArray plan_uuid) {
+    (void)clazz;
+    if (!uuid || !plan_uuid || (*env)->IsSameObject(env,uuid,plan_uuid)) return -EINVAL;
+    return installation_call(env,device,listener,config,label,mbr,core,efi,digest,guids,
+        plan,NULL,false,false,uuid,plan_uuid);
+}
+JNIEXPORT jint JNICALL
+Java_com_sumon_ventoy_NativeVentoyBridge_installWithIdentityNative(
+    JNIEnv *env,jclass clazz,jobject device,jobject listener,jlongArray config,
+    jcharArray label,jbyteArray mbr,jbyteArray core,jbyteArray efi,jbyteArray digest,
+    jbyteArray guids,jlongArray plan,jbyteArray uuid,jbyteArray plan_uuid,
+    jboolean authorized,jintArray result) {
+    (void)clazz;
+    if (authorized!=JNI_TRUE) return -EPERM;
+    if (!uuid || !plan_uuid || (*env)->IsSameObject(env,uuid,plan_uuid)) return -EINVAL;
+    return installation_call(env,device,listener,config,label,mbr,core,efi,digest,guids,
+        plan,result,true,true,uuid,plan_uuid);
+}
+JNIEXPORT jint JNICALL
+Java_com_sumon_ventoy_NativeVentoyBridge_preflightUpdateWithIdentityNative(
+    JNIEnv *env,jclass clazz,jobject device,jobject listener,jstring version,
+    jlong core_start,jint secure,jbyteArray mbr,jbyteArray core,jbyteArray efi,
+    jbyteArray digest,jlongArray plan,jobjectArray versions,jbyteArray plan_digest,
+    jbyteArray plan_uuid) {
+    (void)clazz;
+    if (!plan_uuid) return -EINVAL;
+    return update_call(env,device,listener,version,core_start,secure,mbr,core,efi,digest,
+        plan,versions,plan_digest,NULL,false,false,plan_uuid);
+}
+JNIEXPORT jint JNICALL
+Java_com_sumon_ventoy_NativeVentoyBridge_updateWithIdentityNative(
+    JNIEnv *env,jclass clazz,jobject device,jobject listener,jstring version,
+    jlong core_start,jint secure,jbyteArray mbr,jbyteArray core,jbyteArray efi,
+    jbyteArray digest,jlongArray plan,jobjectArray versions,jbyteArray plan_digest,
+    jbyteArray plan_uuid,jboolean authorized,jintArray result) {
+    (void)clazz;
+    if (authorized!=JNI_TRUE) return -EPERM;
+    if (!plan_uuid) return -EINVAL;
+    return update_call(env,device,listener,version,core_start,secure,mbr,core,efi,digest,
+        plan,versions,plan_digest,result,true,true,plan_uuid);
 }
