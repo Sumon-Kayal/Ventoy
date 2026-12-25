@@ -29,6 +29,26 @@ typedef struct {
     uint8_t target_efi_sha256[VENTOY_ANDROID_EFI_SHA256_BYTES];
 } ventoy_android_update_plan;
 
+/* Identity-aware update configuration. Only UUID_PRESERVE is supported;
+ * no replacement UUID may be supplied (disk_uuid must be all zero).
+ * All nested options and borrowed assets remain immutable from preflight
+ * through execution and verification. Legacy callers retain their API.
+ */
+typedef struct {
+    ventoy_android_update_options options;
+    ventoy_android_boot_identity identity;
+} ventoy_android_update_identity_options;
+
+/* Snapshot the existing raw Ventoy UUID at MBR bytes 384..399.
+ * This binds the approved update to the observed UUID and legacy plan,
+ * but is not proof of physical device identity. A zero existing UUID is
+ * rejected conservatively by the identity-aware preflight.
+ */
+typedef struct {
+    ventoy_android_update_plan update;
+    uint8_t disk_uuid[VENTOY_ANDROID_BOOT_UUID_BYTES];
+} ventoy_android_update_identity_plan;
+
 typedef enum {
     VENTOY_ANDROID_UPDATE_PREFLIGHT = 0,
     VENTOY_ANDROID_UPDATE_EFI,
@@ -88,6 +108,49 @@ int ventoy_android_verify_update(
     const ventoy_android_block_io *io,
     const ventoy_android_update_options *options,
     const ventoy_android_update_plan *plan);
+
+/* Identity-aware migration API; implementations and JNI bindings follow.
+ * Read-only preflight validates the preserve policy, captures the existing
+ * UUID, checks the target assets with the corrected bootloader validator,
+ * and clears the entire output plan on failure. Core starts exactly at
+ * LBA 1 (MBR) or 34 (GPT), with exclusive upper bound LBA 2048.
+ * GPT patch bytes must match the upstream compatibility contract.
+ */
+int ventoy_android_preflight_update_with_identity(
+    const ventoy_android_block_io *io,
+    const ventoy_android_update_identity_options *options,
+    ventoy_android_update_identity_plan *plan);
+
+/* Require explicit authorization before device I/O and an exclusive lease
+ * throughout. Recompute preflight and compare UUID and all legacy plan
+ * fields before mutation. Recheck the approved UUID before bootloader
+ * publication; never inject a reference-image UUID or a new UUID.
+ * Guard writes to the existing EFI extent, validated core extent, and
+ * MBR bootstrap only; preserve UUID bytes 384..399 and bytes 440..511.
+ * No partition changes, data filesystem writes or formatting. Preserve
+ * reserved tail. Stop on first error/cancellation, without rollback.
+ * Existing progress and partial-failure reporting semantics apply.
+ */
+int ventoy_android_update_with_identity(
+    const ventoy_android_block_io *io,
+    const ventoy_android_update_identity_options *options,
+    const ventoy_android_update_identity_plan *plan,
+    bool explicitly_authorized,
+    ventoy_android_update_progress progress,
+    void *progress_context,
+    ventoy_android_update_result *result);
+
+/* Read-only verification uses the effective bootstrap: target template
+ * bytes 0..439 with the approved existing UUID substituted at 384..399.
+ * Verify the entire supplied core extent, EFI image, target version,
+ * Secure Boot marker and unchanged partition geometry/type. No write
+ * or flush callbacks required. Historical metadata and user-data byte
+ * equality are not independently attested by this verifier.
+ */
+int ventoy_android_verify_update_with_identity(
+    const ventoy_android_block_io *io,
+    const ventoy_android_update_identity_options *options,
+    const ventoy_android_update_identity_plan *plan);
 
 #ifdef __cplusplus
 }
