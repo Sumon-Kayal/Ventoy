@@ -240,16 +240,37 @@ int fatfs_sector_reader(struct fatfs *fs, uint32 start_cluster, uint32 offset, u
         cluster_chain = start_cluster;
 
         // Find parameters
+        if (!fs->sectors_per_cluster) return 0;
         cluster_to_read = offset / fs->sectors_per_cluster;
         sector_to_read = offset - (cluster_to_read*fs->sectors_per_cluster);
 
-        // Follow chain to find cluster to read
-        for (i=0; i<cluster_to_read; i++)
-            cluster_chain = fatfs_find_next_cluster(fs, cluster_chain);
-
-        // If end of cluster chain then return false
-        if (cluster_chain == FAT32_LAST_CLUSTER)
-            return 0;
+        // Reject invalid clusters and detect cycles even when FAT sectors
+        // are cached and no media callback is invoked.
+        {
+            unsigned long long entries = (unsigned long long)fs->fat_sectors *
+                (FAT_SECTOR_SIZE / (fs->fat_type == FAT_TYPE_16 ? 2 : 4));
+            uint32 checkpoint = cluster_chain;
+            unsigned long long span = 1, distance = 0;
+            if (cluster_to_read >= entries || cluster_chain < 2 ||
+                cluster_chain >= entries || cluster_chain >= 0x0ffffff0UL)
+                return 0;
+            for (i=0; i<cluster_to_read; i++)
+            {
+                cluster_chain = fatfs_find_next_cluster(fs, cluster_chain);
+                if (cluster_chain < 2 || cluster_chain >= entries ||
+                    cluster_chain >= 0x0ffffff0UL ||
+                    (fs->fat_type == FAT_TYPE_16 && cluster_chain >= 0xfff0UL))
+                    return 0;
+                if (cluster_chain == checkpoint)
+                    return 0;
+                if (++distance == span)
+                {
+                    checkpoint = cluster_chain;
+                    distance = 0;
+                    span *= 2;
+                }
+            }
+        }
 
         // Calculate sector address
         lba = fatfs_lba_of_cluster(fs, cluster_chain)+sector_to_read;
