@@ -17,7 +17,7 @@ public class MainActivity extends Activity {
     private long inspectedCapacity;
     private boolean topologyChanged;
     private LinearLayout deviceList;
-    private TextView status, selection, capacity, partition, ventoy;
+    private TextView status, selection, capacity, partition, ventoy, nativeDetails;
     private Button refresh, inspectButton, installOptions, confirmationPreview;
     private ProgressBar progress;
     private UsbDevice selected;
@@ -96,6 +96,8 @@ public class MainActivity extends Activity {
         capacity = text(layout, getString(R.string.capacity_unknown), 16);
         partition = text(layout, getString(R.string.partition_unknown), 16);
         ventoy = text(layout, getString(R.string.ventoy_unknown), 16);
+        nativeDetails = text(layout, "", 16);
+        nativeDetails.setVisibility(View.GONE);
         text(layout, getString(R.string.operations), 20).setAccessibilityHeading(true);
         Button install = button(layout, getString(R.string.install_unavailable));
         install.setEnabled(false);
@@ -169,6 +171,8 @@ public class MainActivity extends Activity {
         capacity.setText(getString(R.string.capacity_unknown));
         partition.setText(getString(R.string.partition_unknown));
         ventoy.setText(getString(R.string.ventoy_unknown));
+        nativeDetails.setText("");
+        nativeDetails.setVisibility(View.GONE);
     }
 
     private void updatePreviewControls() {
@@ -233,11 +237,40 @@ public class MainActivity extends Activity {
         status.setText(getString(R.string.inspecting_device));
         controller.inspect(device, new VentoyDeviceController.Callback() {
             @Override public void onSuccess(VentoyDeviceInspector.Result result) {
+                onInspection(result, null, null);
+            }
+            @Override public void onInspection(VentoyDeviceInspector.Result result,
+                                               NativeVentoyBridge.InstallationInfo metadata,
+                                               String warning) {
                 if (destroyed) return;
+                if (topologyChanged || !device.equals(selected)) {
+                    clearDetails();
+                    finishInspection();
+                    return;
+                }
                 inspectedCapacity = result.capacityBytes;
                 capacity.setText(getString(R.string.capacity_value, Formatter.formatFileSize(MainActivity.this, result.capacityBytes)));
                 partition.setText(getString(R.string.partition_value, result.partitionStyle));
                 ventoy.setText(getString(R.string.ventoy_value, result.status));
+                if (metadata != null) {
+                    partition.setText(getString(R.string.partition_value, metadata.partitionStyle));
+                    String secureBoot;
+                    switch (metadata.secureBoot) {
+                        case ENABLED: secureBoot = "Enabled"; break;
+                        case DISABLED: secureBoot = "Disabled"; break;
+                        default: secureBoot = "Unknown"; break;
+                    }
+                    nativeDetails.setText("Installed Ventoy version: " + metadata.version
+                            + "\nSecure Boot configuration: " + secureBoot
+                            + "\nReserved disk space: " + Formatter.formatFileSize(
+                                    MainActivity.this, metadata.reservedTailSectors * 512L)
+                            + "\nEFI file markers only; bootability is not verified.");
+                    nativeDetails.setVisibility(View.VISIBLE);
+                } else if (warning != null) {
+                    nativeDetails.setText("Native inspection incomplete: " + warning
+                            + "\nInstallation identification remains heuristic.");
+                    nativeDetails.setVisibility(View.VISIBLE);
+                }
                 status.setText(getString(R.string.inspection_complete));
                 finishInspection();
             }
