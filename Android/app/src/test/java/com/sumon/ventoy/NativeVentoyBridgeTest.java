@@ -95,4 +95,138 @@ public class NativeVentoyBridgeTest {
         gpt[5] += 33;
         assertThrows(IOException.class, () -> decode("1.2.3", gpt, BLOCKS));
     }
+
+    private static NativeVentoyBridge.InstallationConfiguration config() {
+        return new NativeVentoyBridge.InstallationConfiguration(
+                NativeVentoyBridge.PartitionStyle.MBR,0,false,false,0,123,"Ventoy",
+                null,null,null);
+    }
+
+    @Test public void randomConfigurationIdentityAndDefensiveCopy() {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i=0;i<64;i++) {
+            NativeVentoyBridge.InstallationConfiguration c=config();
+            byte[] uuid=c.diskUuid();
+            assertEquals(16,uuid.length);
+            assertFalse(java.util.Arrays.equals(new byte[16],uuid));
+            assertTrue(seen.add(java.util.Arrays.toString(uuid)));
+            byte[] saved=uuid.clone();
+            uuid[0]^=1;
+            assertArrayEquals(saved,c.diskUuid());
+        }
+    }
+
+    @Test public void uuidDecoderRejectsInvalidIdentity() throws Exception {
+        java.lang.reflect.Method method=NativeVentoyBridge.class.getDeclaredMethod(
+                "checkedUuid",byte[].class);
+        method.setAccessible(true);
+        for (byte[] bad : new byte[][]{null,new byte[15],new byte[16],new byte[17]}) {
+            InvocationTargetException e=assertThrows(InvocationTargetException.class,
+                    () -> method.invoke(null,(Object)bad));
+            assertTrue(e.getCause() instanceof IOException);
+        }
+        byte[] uuid=new byte[16];uuid[0]=1;
+        byte[] copy=(byte[])method.invoke(null,(Object)uuid);
+        uuid[0]=2;
+        assertEquals(1,copy[0]);
+    }
+
+    @Test public void fullBootExtentsAndInvalidAssets() {
+        byte[] boot=new byte[512],efi=new byte[32*1024*1024],digest=new byte[32];
+        boot[510]=0x55;boot[511]=(byte)0xaa;
+        byte[] mbrCore=new byte[2047*512],gptCore=new byte[2014*512];
+        assertEquals(1L,new NativeVentoyBridge.InstallationAssets(
+                boot,mbrCore,efi,digest,1).coreStart);
+        boot[92]=0x22;gptCore[500]=0x23;
+        assertEquals(34L,new NativeVentoyBridge.InstallationAssets(
+                boot,gptCore,efi,digest,34).coreStart);
+        for(long start:new long[]{0,2,33,35,2048})
+            assertThrows(IllegalArgumentException.class,()->new NativeVentoyBridge.InstallationAssets(
+                    boot,gptCore,efi,digest,start));
+        assertThrows(IllegalArgumentException.class,()->new NativeVentoyBridge.InstallationAssets(
+                boot,mbrCore,efi,digest,34));
+        assertThrows(IllegalArgumentException.class,()->new NativeVentoyBridge.InstallationAssets(
+                boot,new byte[2048*512],efi,digest,1));
+        assertThrows(IllegalArgumentException.class,()->new NativeVentoyBridge.InstallationAssets(
+                boot,new byte[513],efi,digest,1));
+        boot[92]=0;
+        assertThrows(IllegalArgumentException.class,()->new NativeVentoyBridge.InstallationAssets(
+                boot,gptCore,efi,digest,34));
+        boot[92]=0x22;gptCore[500]=0;
+        assertThrows(IllegalArgumentException.class,()->new NativeVentoyBridge.InstallationAssets(
+                boot,gptCore,efi,digest,34));
+        boot[510]=0;
+        assertThrows(IllegalArgumentException.class,()->new NativeVentoyBridge.InstallationAssets(
+                boot,mbrCore,efi,digest,1));
+    }
+
+    private static void nativeMethod(String name,Class<?>... types) throws Exception {
+        java.lang.reflect.Method m=NativeVentoyBridge.class.getDeclaredMethod(name,types);
+        assertTrue(java.lang.reflect.Modifier.isNative(m.getModifiers()));
+        assertEquals(int.class,m.getReturnType());
+        assertArrayEquals(new Class<?>[]{IOException.class},m.getExceptionTypes());
+    }
+
+    @Test public void identityJniSignatures() throws Exception {
+        Class<?> d=ScsiBlockDevice.class,l=NativeVentoyBridge.OperationListener.class,
+                b=byte[].class,p=long[].class;
+        nativeMethod("preflightInstallWithIdentityNative",d,l,p,char[].class,b,b,b,b,b,p,b,b);
+        nativeMethod("installWithIdentityNative",d,l,p,char[].class,b,b,b,b,b,p,b,b,
+                boolean.class,int[].class);
+        nativeMethod("preflightUpdateWithIdentityNative",d,l,String.class,long.class,int.class,
+                b,b,b,b,p,String[].class,b,b);
+        nativeMethod("updateWithIdentityNative",d,l,String.class,long.class,int.class,
+                b,b,b,b,p,String[].class,b,b,boolean.class,int[].class);
+        nativeMethod("preflightInstallNative",d,l,p,char[].class,b,b,b,b,b,p);
+        nativeMethod("preflightUpdateNative",d,l,String.class,long.class,int.class,
+                b,b,b,b,p,String[].class,b);
+    }
+
+    @Test public void authorizationAndFailurePropagation() {
+        assertThrows(SecurityException.class,()->NativeVentoyBridge.install(null,null,false,null));
+        assertThrows(SecurityException.class,()->NativeVentoyBridge.update(null,null,false,null));
+        IOException cause=new IOException("USB failure");
+        NativeVentoyBridge.InstallationFailure install=
+                new NativeVentoyBridge.InstallationFailure(-5,4,true,cause);
+        assertSame(cause,install.getCause());
+        assertTrue(install.destructiveStarted);
+        assertEquals(NativeVentoyBridge.InstallationStage.BOOTLOADER,install.stage);
+        NativeVentoyBridge.UpdateFailure update=
+                new NativeVentoyBridge.UpdateFailure(-125,2,true,cause);
+        assertSame(cause,update.getCause());
+        assertEquals(-125,update.nativeStatus);
+        assertTrue(update.destructiveStarted);
+        assertEquals(NativeVentoyBridge.UpdateStage.BOOTLOADER,update.stage);
+    }
+
+    @Test public void cancellationListenerAndCallbackException() throws Exception {
+        Class<?> type=Class.forName("com.sumon.ventoy.NativeVentoyBridge$NativeListener");
+        Constructor<?> ctor=type.getDeclaredConstructor(NativeVentoyBridge.OperationListener.class);
+        ctor.setAccessible(true);
+        RuntimeException failure=new RuntimeException("callback failure");
+        NativeVentoyBridge.OperationListener listener=(NativeVentoyBridge.OperationListener)
+                ctor.newInstance(new NativeVentoyBridge.OperationListener() {
+                    public boolean isCancelled(){return true;}
+                    public void onProgress(int stage){throw failure;}
+                });
+        assertTrue(listener.isCancelled());
+        assertSame(failure,assertThrows(RuntimeException.class,()->listener.onProgress(0)));
+        NativeVentoyBridge.OperationListener empty=(NativeVentoyBridge.OperationListener)
+                ctor.newInstance((Object)null);
+        try {
+            Thread.currentThread().interrupt();
+            assertTrue(empty.isCancelled());
+        } finally {Thread.interrupted();}
+    }
+
+    @Test public void planIdentityFieldsArePrivateFinal() throws Exception {
+        for(Class<?> type:new Class<?>[]{NativeVentoyBridge.InstallationPlan.class,
+                NativeVentoyBridge.UpdatePlan.class}) {
+            java.lang.reflect.Field field=type.getDeclaredField("diskUuid");
+            assertEquals(byte[].class,field.getType());
+            assertTrue(java.lang.reflect.Modifier.isPrivate(field.getModifiers()));
+            assertTrue(java.lang.reflect.Modifier.isFinal(field.getModifiers()));
+            assertEquals(byte[].class,type.getDeclaredMethod("diskUuid").getReturnType());
+        }
+    }
 }
