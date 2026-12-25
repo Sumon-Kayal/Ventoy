@@ -74,11 +74,11 @@ static int install_bootloader(
     uint8_t old_uuid[VENTOY_ANDROID_BOOT_UUID_BYTES];
     memcpy(old_uuid, mbr + VENTOY_ANDROID_BOOT_UUID_OFFSET, sizeof old_uuid);
     memcpy(mbr, assets->mbr_template, VENTOY_ANDROID_BOOT_BOOTSTRAP_BYTES);
-    if (identity) {
-        const uint8_t *uuid = identity->policy == VENTOY_ANDROID_BOOT_UUID_INSTALL
-            ? identity->disk_uuid : old_uuid;
-        memcpy(mbr + VENTOY_ANDROID_BOOT_UUID_OFFSET, uuid, sizeof old_uuid);
-    }
+    /* Legacy callers preserve the existing identity; only an explicit
+     * INSTALL policy may replace it with a caller-provided fresh UUID. */
+    const uint8_t *uuid = identity && identity->policy == VENTOY_ANDROID_BOOT_UUID_INSTALL
+        ? identity->disk_uuid : old_uuid;
+    memcpy(mbr + VENTOY_ANDROID_BOOT_UUID_OFFSET, uuid, sizeof old_uuid);
 
     /* Write bounded batches, publishing bootstrap code only after the
      * entire core image has been flushed and verified. */
@@ -98,7 +98,7 @@ static int install_bootloader(
     rc = ventoy_android_read(io, 0, 1, current);
     if (rc) return rc;
     if (memcmp(current + 440, mbr + 440, 72)) return -EIO;
-    if (identity && memcmp(current + VENTOY_ANDROID_BOOT_UUID_OFFSET,
+    if (memcmp(current + VENTOY_ANDROID_BOOT_UUID_OFFSET,
                            old_uuid, sizeof old_uuid)) return -EIO;
     return write_verified(io, 0, 1, mbr);
 }
