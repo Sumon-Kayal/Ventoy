@@ -11,14 +11,33 @@ import java.util.zip.CRC32;
 
 public final class GptPartitionTable {
     public static final class Entry {
+        public final int index;
         public final long firstLba, lastLba;
         public final String name;
-        private Entry(long first, long last, String name) {
+        private Entry(int index, long first, long last, String name) {
+            this.index = index;
             firstLba = first; lastLba = last; this.name = name;
         }
     }
 
+    private static final class Snapshot {
+        final byte[] header, table;
+        final int tableBytes;
+        final List<Entry> entries;
+
+        Snapshot(byte[] header, byte[] table, int tableBytes, List<Entry> entries) {
+            this.header = header;
+            this.table = table;
+            this.tableBytes = tableBytes;
+            this.entries = Collections.unmodifiableList(entries);
+        }
+    }
+
     public static List<Entry> read(ScsiBlockDevice device) throws IOException {
+        return readPrimary(device).entries;
+    }
+
+    private static Snapshot readPrimary(ScsiBlockDevice device) throws IOException {
         int size = device.getBlockSize();
         if (device.getBlockCount() < 3) throw new IOException("Device too small");
         byte[] header = new byte[size];
@@ -33,6 +52,7 @@ public final class GptPartitionTable {
         long expected = Integer.toUnsignedLong(h.getInt(16));
         h.putInt(16, 0);
         if (crc(header, headerSize) != expected) throw new IOException("GPT header CRC mismatch");
+        if (h.getLong(56) == 0 && h.getLong(64) == 0) throw new IOException("Missing GPT disk GUID");
         long current = h.getLong(24), backup = h.getLong(32);
         long first = h.getLong(40), last = h.getLong(48), table = h.getLong(72);
         long count = Integer.toUnsignedLong(h.getInt(80));
@@ -72,26 +92,25 @@ public final class GptPartitionTable {
             String name = new String(raw, offset + 56, 72, StandardCharsets.UTF_16LE);
             int nul = name.indexOf(0);
             if (nul >= 0) name = name.substring(0, nul);
-            result.add(new Entry(start, end, name));
+            result.add(new Entry(i, start, end, name));
         }
         List<Entry> sorted = new ArrayList<>(result);
         sorted.sort(java.util.Comparator.comparingLong(e -> e.firstLba));
         for (int i = 1; i < sorted.size(); i++)
             if (sorted.get(i).firstLba <= sorted.get(i - 1).lastLba)
                 throw new IOException("Overlapping GPT partitions");
-        return Collections.unmodifiableList(result);
+        return new Snapshot(header, raw, bytes, result);
     }
 
     // Explicit strict verification for callers preparing destructive operations.
     // Ordinary read-only inspection remains possible with a damaged backup.
     public static void verifyBackup(ScsiBlockDevice device) throws IOException {
-        read(device);
+        Snapshot primary = readPrimary(device);
         int size = device.getBlockSize();
-        byte[] primary = new byte[size], backup = new byte[size];
+        byte[] backup = new byte[size];
         long lastBlock = device.getBlockCount() - 1;
-        device.readBlocks(1, 1, primary, 0);
         device.readBlocks(lastBlock, 1, backup, 0);
-        ByteBuffer p = ByteBuffer.wrap(primary).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer p = ByteBuffer.wrap(primary.header).order(ByteOrder.LITTLE_ENDIAN);
         ByteBuffer b = ByteBuffer.wrap(backup).order(ByteOrder.LITTLE_ENDIAN);
         int length = b.getInt(12);
         if (!"EFI PART".equals(new String(backup, 0, 8, StandardCharsets.US_ASCII))
@@ -102,7 +121,8 @@ public final class GptPartitionTable {
         b.putInt(16, 0);
         if (crc(backup, length) != expected)
             throw new IOException("Backup GPT header CRC mismatch");
-        if (b.getLong(24) != lastBlock || b.getLong(32) != 1
+        if (length != p.getInt(12)
+                || b.getLong(24) != lastBlock || b.getLong(32) != 1
                 || b.getLong(40) != p.getLong(40) || b.getLong(48) != p.getLong(48)
                 || b.getLong(56) != p.getLong(56) || b.getLong(64) != p.getLong(64)
                 || b.getInt(80) != p.getInt(80) || b.getInt(84) != p.getInt(84)
@@ -121,6 +141,11 @@ public final class GptPartitionTable {
         device.readBlocks(table, blocks, raw, 0);
         if (crc(raw, bytes) != Integer.toUnsignedLong(b.getInt(88)))
             throw new IOException("Backup GPT entry CRC mismatch");
+        if (bytes != primary.tableBytes)
+            throw new IOException("Primary and backup GPT entries disagree");
+        for (int i = 0; i < bytes; i++)
+            if (raw[i] != primary.table[i])
+                throw new IOException("Primary and backup GPT entries disagree");
     }
 
     private static long crc(byte[] data, int length) {

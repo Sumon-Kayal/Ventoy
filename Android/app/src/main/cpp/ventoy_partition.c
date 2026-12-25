@@ -160,6 +160,12 @@ int ventoy_android_write_partitions(const ventoy_android_block_io *io,
         memcpy(mbr + 440, disk_guid, 4);
         if (!(mbr[440] | mbr[441] | mbr[442] | mbr[443])) mbr[440] = 1;
     }
+    /* Record old GPT identity before erasing the partition array in memory. */
+    bool old_gpt = false;
+    if (!gpt) {
+        for (unsigned i = 0; i < 4; ++i)
+            if (mbr[446 + i * 16 + 4] == 0xee) old_gpt = true;
+    }
     /* Preserve existing boot code. */
     memset(mbr + 446, 0, 64);
     mbr[510] = 0x55; mbr[511] = 0xaa;
@@ -167,14 +173,6 @@ int ventoy_android_write_partitions(const ventoy_android_block_io *io,
         /* Explicitly authorized destructive reinstall: clear both GPT
          * metadata regions if either header or the protective MBR exists. */
         uint8_t probe[512], blank[512]={0};
-        bool old_gpt=false;
-        for(unsigned i=0;i<4;++i)
-            if(mbr[446+i*16+4]==0xee) old_gpt=true;
-        /* The original MBR entries were cleared above; reread them. */
-        rc=ventoy_android_read(io,0,1,probe);
-        if(rc) return rc;
-        for(unsigned i=0;i<4;++i)
-            if(probe[446+i*16+4]==0xee) old_gpt=true;
         rc=ventoy_android_read(io,1,1,probe);
         if(rc) return rc;
         if(!memcmp(probe,"EFI PART",8)) old_gpt=true;

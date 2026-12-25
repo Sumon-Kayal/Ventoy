@@ -111,6 +111,8 @@ public final class UsbMassStorageTransport implements AutoCloseable {
         if (closed) throw new IOException("Transport closed");
         if (cdb == null || cdb.length < 1 || cdb.length > 16 || length < 0 || length > 16384)
             throw new IllegalArgumentException("Invalid command");
+        // Snapshot the CDB before checking the read-only allowlist.
+        cdb = cdb.clone();
         int opcode = cdb[0] & 255;
         int expectedLength;
         switch (opcode) {
@@ -125,18 +127,54 @@ public final class UsbMassStorageTransport implements AutoCloseable {
         }
         if (cdb.length != expectedLength || (opcode == 0x00 ? length != 0 : length == 0))
             throw new IllegalArgumentException("Invalid CDB or transfer length");
+        switch (opcode) {
+            case 0x03:
+                if (length != (cdb[4] & 255)) throw new IllegalArgumentException("REQUEST SENSE allocation mismatch");
+                break;
+            case 0x12:
+                if (length != ((cdb[3] & 255) << 8 | (cdb[4] & 255)))
+                    throw new IllegalArgumentException("INQUIRY allocation mismatch");
+                break;
+            case 0x25:
+                if (length != 8) throw new IllegalArgumentException("READ CAPACITY(10) requires eight bytes");
+                break;
+            case 0x9e:
+                if (Integer.toUnsignedLong(ByteBuffer.wrap(cdb).getInt(10)) != length)
+                    throw new IllegalArgumentException("READ CAPACITY(16) allocation mismatch");
+                break;
+            case 0x28: case 0x88:
+                validateBlockTransfer(cdb, length);
+                break;
+            default: break;
+        }
         return execute(cdb, length, null);
     }
 
     synchronized void writeCommand(byte[] cdb, byte[] payload) throws IOException {
         if (closed) throw new IOException("Transport closed");
         if (!writesEnabled) throw new IOException("Write access disabled");
-        if (cdb == null || payload == null || payload.length == 0 || payload.length > 16384)
+        if (cdb == null || (cdb.length != 10 && cdb.length != 16)
+                || payload == null || payload.length == 0 || payload.length > 16384)
             throw new IllegalArgumentException("Invalid write command");
+        cdb = cdb.clone();
         if (!((cdb.length == 10 && (cdb[0] & 255) == 0x2a)
                 || (cdb.length == 16 && (cdb[0] & 255) == 0x8a)))
             throw new IllegalArgumentException("Unsupported write opcode");
-        execute(cdb.clone(), payload.length, payload.clone());
+        validateBlockTransfer(cdb, payload.length);
+        execute(cdb, payload.length, payload.clone());
+    }
+
+    // Reject internally inconsistent transfer phases without contacting the device.
+    // SCSI block count is encoded in the CDB, while BOT declares a byte length.
+    private static void validateBlockTransfer(byte[] cdb, int length) {
+        ByteBuffer encoded = ByteBuffer.wrap(cdb).order(ByteOrder.BIG_ENDIAN);
+        long blocks = cdb.length == 10 ? Short.toUnsignedInt(encoded.getShort(7))
+                : Integer.toUnsignedLong(encoded.getInt(10));
+        if (blocks == 0 || length % blocks != 0)
+            throw new IllegalArgumentException("Invalid block transfer count");
+        long blockSize = length / blocks;
+        if (blockSize < 512 || blockSize > 16384 || (blockSize & (blockSize - 1)) != 0)
+            throw new IllegalArgumentException("Invalid block transfer size");
     }
 
     synchronized void synchronizeCache() throws IOException {

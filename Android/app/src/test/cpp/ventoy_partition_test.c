@@ -163,6 +163,19 @@ int main(void) {
     for(unsigned i=1;i<34;++i) assert(!memcmp(f.head[i],blank,512));
     for(unsigned i=0;i<33;++i) assert(!memcmp(f.tail[i],blank,512));
 
+    /* A protective MBR alone is enough to invalidate stale canonical GPT
+     * metadata during an explicitly authorized MBR reinstall. */
+    memset(&f, 0, sizeof f);
+    f.head[0][0] = 0x42;
+    f.head[0][450] = 0xee;
+    f.head[1][0] = 0x33;
+    f.tail[0][0] = 0x44;
+    assert(write_plan(&io, &bad, true) == 0);
+    assert(f.head[0][0] == 0x42);
+    for (unsigned i = 1; i < 34; ++i) assert(!memcmp(f.head[i], blank, 512));
+    for (unsigned i = 0; i < 33; ++i) assert(!memcmp(f.tail[i], blank, 512));
+    check_layout(&io, &bad);
+
     memset(&f, 0, sizeof f);
     f.fail_write = 2;
     assert(write_plan(&io, &p, true) == -EIO);

@@ -10,8 +10,10 @@ public final class VentoyDeviceInspector {
         public final Status status;
         public final PartitionTable.Kind partitionStyle;
         public final long capacityBytes;
-        private Result(Status status, PartitionTable.Kind style, long capacity) {
+        public final int logicalBlockSize;
+        private Result(Status status, PartitionTable.Kind style, long capacity, int blockSize) {
             this.status = status; partitionStyle = style; capacityBytes = capacity;
+            logicalBlockSize = blockSize;
         }
     }
 
@@ -20,12 +22,13 @@ public final class VentoyDeviceInspector {
         long start = -1, count = 0;
         if (table.kind == PartitionTable.Kind.GPT_CANDIDATE) {
             List<GptPartitionTable.Entry> entries = GptPartitionTable.read(device);
-            if (entries.size() >= 2) {
+            if (entries.size() >= 2 && entries.get(0).index == 0 && entries.get(1).index == 1) {
                 GptPartitionTable.Entry second = entries.get(1);
                 start = second.firstLba;
                 count = second.lastLba - start + 1;
             }
-        } else if (table.kind == PartitionTable.Kind.MBR && table.entries.size() >= 2) {
+        } else if (table.kind == PartitionTable.Kind.MBR && table.entries.size() >= 2
+                && table.entries.get(0).index == 0 && table.entries.get(1).index == 1) {
             PartitionTable.Entry second = table.entries.get(1);
             start = second.firstLba;
             count = second.blockCount;
@@ -40,6 +43,6 @@ public final class VentoyDeviceInspector {
             candidate = signature && ("VTOYEFI".equals(fat16) || "VTOYEFI".equals(fat32));
         }
         return new Result(candidate ? Status.POSSIBLE_VENTOY : Status.NOT_RECOGNIZED,
-                table.kind, device.getCapacityBytes());
+                table.kind, device.getCapacityBytes(), device.getBlockSize());
     }
 }

@@ -139,4 +139,7 @@
     <string name="update_preflight_title">Update preflight</string>
     <string name="update_target_configuration">Update %1$s (Secure Boot: %2$s)\nChoose target Secure Boot</string>
     <string name="native_plan_countdown">Native operation plan (%1$d s)</string>
+    <string name="logical_sector_unknown">Logical sector size: —</string>
+    <string name="logical_sector_value">Logical sector size: %1$d bytes</string>
+    <string name="preview_requires_512_sectors">Read-only inspection supported. Ventoy installation and update require 512-byte logical sectors.</string>
 </resources>

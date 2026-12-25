@@ -82,6 +82,7 @@ public class MainActivityTest {
             android.hardware.usb.UsbDevice device=org.robolectric.util.ReflectionHelpers.newInstance(
                     android.hardware.usb.UsbDevice.class);
             set(a,"selected",device);set(a,"inspectedCapacity",256L*1024*1024);
+            set(a, "inspectedBlockSize", 512);
             set(a,"topologyChanged",false);set(a,"nativeAssetsReady",false);
             refreshControls(a);
             // Install still supports a geometry-only review without trusted assets.
@@ -112,6 +113,7 @@ public class MainActivityTest {
                     new long[]{1,2048,456704,458752,65536,0,2},blocks);
             set(a,"selected",org.robolectric.util.ReflectionHelpers.newInstance(android.hardware.usb.UsbDevice.class));
             set(a,"inspectedCapacity",blocks*512);
+            set(a, "inspectedBlockSize", 512);
             set(a,"topologyChanged",false);set(a,"nativeAssetsReady",true);
             set(a,"inspectedNative",info);refreshControls(a);
             assertEnabled(a,R.string.preview_update,true);
@@ -182,6 +184,7 @@ public class MainActivityTest {
                     android.hardware.usb.UsbDevice.class);
             org.robolectric.util.ReflectionHelpers.setField(device,"mName","/dev/bus/usb/001/010");
             set(a,"selected",device);set(a,"inspectedCapacity",268435456L);
+            set(a, "inspectedBlockSize", 512);
             set(a,"topologyChanged",false);refreshControls(a);
             for(int option=0;option<2;option++){
                 a.started=false;
@@ -365,6 +368,7 @@ public class MainActivityTest {
             org.robolectric.util.ReflectionHelpers.setField(device, "mName", "/dev/bus/usb/001/011");
             set(a, "selected", device);
             set(a, "inspectedCapacity", 268435456L);
+            set(a, "inspectedBlockSize", 512);
             set(a, "topologyChanged", false);
             refreshControls(a);
             Button install = findButton(a.getWindow().getDecorView(), a.getString(R.string.preview_install));
@@ -395,6 +399,7 @@ public class MainActivityTest {
             org.robolectric.util.ReflectionHelpers.setField(device, "mName", "/dev/bus/usb/001/011");
             set(a, "selected", device);
             set(a, "inspectedCapacity", 268435456L);
+            set(a, "inspectedBlockSize", 512);
             set(a, "topologyChanged", false);
             refreshControls(a);
             findButton(a.getWindow().getDecorView(), a.getString(R.string.preview_install)).performClick();
@@ -406,6 +411,27 @@ public class MainActivityTest {
                     .contains(a.getString(R.string.layout_review_only)));
             assertFalse(a.started);
             assertEnabled(a, R.string.preview_update, false);
+        } finally { lifecycle.pause().stop().destroy(); }
+    }
+
+    @Test public void nativeAndGeometryPreviewsRejectUnsupportedLogicalSectorSize() {
+        var lifecycle = Robolectric.buildActivity(PreviewActivity.class).setup();
+        try {
+            PreviewActivity a = lifecycle.get();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            set(a, "selected", org.robolectric.util.ReflectionHelpers.newInstance(
+                    android.hardware.usb.UsbDevice.class));
+            set(a, "inspectedCapacity", 268435456L);
+            set(a, "inspectedBlockSize", 4096);
+            set(a, "topologyChanged", false);
+            refreshControls(a);
+            assertEnabled(a, R.string.preview_install, false);
+            assertEnabled(a, R.string.preview_update, false);
+            android.widget.TextView hint = org.robolectric.util.ReflectionHelpers.getField(a, "installHint");
+            assertEquals(a.getString(R.string.preview_requires_512_sectors), hint.getText().toString());
+            set(a, "inspectedBlockSize", 512);
+            refreshControls(a);
+            assertEnabled(a, R.string.preview_install, true);
         } finally { lifecycle.pause().stop().destroy(); }
     }
 

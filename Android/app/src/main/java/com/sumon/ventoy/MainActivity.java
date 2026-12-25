@@ -19,9 +19,10 @@ public class MainActivity extends Activity {
     private VentoyDeviceController controller;
     private UsbConnectionMonitor monitor;
     private long inspectedCapacity;
+    private int inspectedBlockSize;
     private boolean topologyChanged;
     private LinearLayout deviceList;
-    private TextView status, selection, capacity, partition, ventoy, nativeDetails;
+    private TextView status, selection, capacity, blockSize, partition, ventoy, nativeDetails;
     private Button refresh, inspectButton, settingsButton;
     private ProgressBar progress;
     private UsbDevice selected;
@@ -166,6 +167,7 @@ public class MainActivity extends Activity {
         LinearLayout information = card(layout);
         heading(information, R.string.device_information, 20);
         capacity = text(information, getString(R.string.capacity_unknown), 16);
+        blockSize = text(information, getString(R.string.logical_sector_unknown), 16);
         partition = text(information, getString(R.string.partition_unknown), 16);
         ventoy = text(information, getString(R.string.ventoy_unknown), 16);
         nativeDetails = text(information, "", 16);
@@ -236,9 +238,11 @@ public class MainActivity extends Activity {
 
     private void clearDetails() {
         inspectedCapacity = 0;
+        inspectedBlockSize = 0;
         inspectedNative=null;
         updatePreviewControls();
         capacity.setText(getString(R.string.capacity_unknown));
+        blockSize.setText(R.string.logical_sector_unknown);
         partition.setText(getString(R.string.partition_unknown));
         ventoy.setText(getString(R.string.ventoy_unknown));
         nativeDetails.setText("");
@@ -259,26 +263,32 @@ public class MainActivity extends Activity {
                 && selected != null && inspectedCapacity > 0;
     }
 
+    private boolean supportedLayoutReady() {
+        return inspectionReady() && inspectedBlockSize == VentoyDiskLayout.SECTOR_SIZE
+                && inspectedCapacity % inspectedBlockSize == 0;
+    }
+
     private boolean currentSelection(UsbDevice device, long bytes, long generation) {
-        return inspectionReady() && generation == selectionGeneration
+        return supportedLayoutReady() && generation == selectionGeneration
                 && device.equals(selected) && bytes == inspectedCapacity;
     }
 
     private void updatePreviewControls() {
-        boolean ready = inspectionReady();
+        boolean inspected = inspectionReady();
+        boolean ready = supportedLayoutReady();
         nativeInstallPreview.setEnabled(ready);
         nativeUpdatePreview.setEnabled(ready && nativeAssetsReady && inspectedNative != null);
         settingsButton.setEnabled(!inspecting);
-        installHint.setText(!ready ? R.string.preview_inspect_first :
-                nativeAssetsReady ? R.string.preview_install_ready : R.string.preview_layout_only);
-        updateHint.setText(!ready ? R.string.preview_inspect_first :
-                inspectedNative == null ? R.string.preview_update_requires_installation :
+        installHint.setText(!inspected ? R.string.preview_inspect_first :
+                !ready ? R.string.preview_requires_512_sectors : nativeAssetsReady ? R.string.preview_install_ready : R.string.preview_layout_only);
+        updateHint.setText(!inspected ? R.string.preview_inspect_first :
+                !ready ? R.string.preview_requires_512_sectors : inspectedNative == null ? R.string.preview_update_requires_installation :
                 !assetCheckComplete ? R.string.native_assets_checking :
                 !nativeAssetsReady ? R.string.preview_update_requires_assets : R.string.preview_update_ready);
     }
 
     private void showInstallPreview() {
-        if (!inspectionReady()) return;
+        if (!supportedLayoutReady()) return;
         UsbDevice device = selected;
         long bytes = inspectedCapacity;
         long generation = selectionGeneration;
@@ -384,7 +394,9 @@ public class MainActivity extends Activity {
                     return;
                 }
                 inspectedCapacity = result.capacityBytes;
+                inspectedBlockSize = result.logicalBlockSize;
                 inspectedNative=metadata;
+                blockSize.setText(getString(R.string.logical_sector_value, inspectedBlockSize));
                 capacity.setText(getString(R.string.capacity_value, Formatter.formatFileSize(MainActivity.this, result.capacityBytes)));
                 partition.setText(getString(R.string.partition_value, getString(
                         result.partitionStyle == PartitionTable.Kind.MBR ? R.string.partition_mbr :
@@ -528,7 +540,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean nativeReady(){
-        return inspectionReady() && nativeAssetsReady;
+        return supportedLayoutReady() && nativeAssetsReady;
     }
 
     void chooseNativeSecureBoot(UsbDevice device,long bytes,

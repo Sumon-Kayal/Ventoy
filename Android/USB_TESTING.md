@@ -24,6 +24,9 @@ adapter and drive model. Keep the public Install and Update gates disabled.
 | Deny permission, then reconnect | No disk writes; permission can be requested again |
 | Inspect known MBR and GPT drives | Geometry agrees with independent computer inspection |
 | Inspect a multi-LUN reader | Only LUN 0 is addressed in production |
+| Inspect a drive with non-512-byte logical sectors | Correct sector size and capacity reported; installation/update previews disabled |
+| Unit attention or becoming-ready during capacity discovery | Bounded retry of initial discovery only; permanent failures reported without writing |
+| Malformed protective MBR, overlapping entries or invalid GPT backup | Corrupt primary metadata is rejected; a valid primary remains inspectable; no native update plan for malformed or hybrid layouts |
 | Disconnect during inspection | No success report for an incomplete operation; reconnect permits fresh inspection |
 | Repeated attach/inspect/detach | No stale device state or leaked connection |
 | Native library unavailable or endpoint reset rejected | Failed recovery closes the transport |

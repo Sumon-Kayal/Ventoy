@@ -64,7 +64,10 @@ static void sync_tables(void) {
 }
 static void gpt(void) {
     mbr();
+    memset(primary[0] + 446, 0, 64);
     primary[0][450] = 0xee;
+    put32(primary[0] + 454, 1);
+    put32(primary[0] + 458, SECTORS - 1);
     uint8_t *h = primary[1], *e = primary[2];
     memcpy(h, "EFI PART", 8);
     put32(h + 8, 0x10000);
@@ -78,7 +81,9 @@ static void gpt(void) {
     put32(h + 80, 128);
     put32(h + 84, 128);
     e[0] = 1;
+    e[16] = 2;
     e[128] = 2;
+    e[144] = 3;
     put64(e + 32, 2048);
     put64(e + 40, 6143);
     put64(e + 160, 6144);
@@ -135,6 +140,59 @@ int main(void) {
     primary[2][184] = 'X';
     sync_tables();
     CHECK(ventoy_android_inspect_layout(&io, &layout) == -ENOENT);
+    gpt();
+    put32(primary[1] + 8, 0x20000);
+    put32(backup[32] + 8, 0x20000);
+    sync_tables();
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
+    gpt();
+    put32(primary[1] + 20, 1);
+    put32(backup[32] + 20, 1);
+    sync_tables();
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
+    gpt();
+    memset(primary[1] + 56, 0, 16);
+    memset(backup[32] + 56, 0, 16);
+    sync_tables();
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
+    gpt();
+    memset(primary[2] + 144, 0, 16);
+    sync_tables();
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
+    gpt();
+    memcpy(primary[2] + 144, primary[2] + 16, 16);
+    sync_tables();
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
+    gpt();
+    put32(primary[0] + 458, 1234);
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
+    gpt();
+    primary[0][466] = 7; /* hybrid protective MBR */
+    put32(primary[0] + 470, 2048);
+    put32(primary[0] + 474, 4096);
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
+    gpt();
+    uint8_t *third = primary[2] + 256;
+    third[0] = 1; third[16] = 4;
+    put64(third + 32, 80000);
+    put64(third + 40, 81000);
+    sync_tables();
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == 0);
+    /* The disk can have room for an entry beyond the declared last usable LBA. */
+    put64(primary[1] + 48, 80500);
+    put64(backup[32] + 48, 80500);
+    sync_tables();
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
+    mbr();
+    primary[0][446] = 0x7f;
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
+    mbr();
+    put32(primary[0] + 486, 90000); /* nonempty geometry with a zero type */
+    put32(primary[0] + 490, 10);
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
+    mbr();
+    primary[0][450] = 0x0f; /* extended container must not be mistaken for data */
+    CHECK(ventoy_android_inspect_layout(&io, &layout) == -EINVAL);
     puts("Native disk inspection regression tests passed");
     return EXIT_SUCCESS;
 }
