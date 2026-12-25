@@ -108,7 +108,7 @@ The expected debug APK location is `app/build/outputs/apk/debug/app-debug.apk`. 
 | Java bridge and controller | Plan binding, exclusive transport lease, cancellation, approval and typed failures |
 | Android UI | Inspection, read-only preflight and localized confirmation |
 
-The identity-aware bootloader path uses the Ventoy disk UUID at byte offset 384 of sector zero. Installation generates a fresh nonzero UUID; update preserves the existing UUID and partition metadata. The intended core region ends at LBA 2048, starting at LBA 1 for MBR or LBA 34 for GPT. The data partition starts at LBA 2048; the EFI partition is 32 MiB. GPT reserves space for backup metadata. Update is intended to leave the data partition and reserved tail untouched. These are implementation contracts, not verified hardware guarantees.
+The identity-aware bootloader path uses the Ventoy disk UUID at byte offset 384 of sector zero. Installation generates a fresh nonzero UUID; update preserves the existing UUID and partition metadata except for MBR byte 446 (active flag 0x80) or GPT VTOYEFI attribute bit 63 and the corresponding entry-array and header CRCs. Update preserves LBAs 2040–2047. The intended core region ends at LBA 2048, starting at LBA 1 for MBR or LBA 34 for GPT. The data partition starts at LBA 2048; the EFI partition is 32 MiB. GPT reserves space for backup metadata. Update is intended to leave the data partition and reserved tail untouched. These are implementation contracts, not verified hardware guarantees.
 
 ## Trusted native assets
 
