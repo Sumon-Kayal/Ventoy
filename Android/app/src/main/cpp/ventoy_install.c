@@ -19,28 +19,6 @@ static int validate_guids(const ventoy_android_install_options *options) {
     return 0;
 }
 
-/* Mirror the partition writer's GPT-to-MBR restriction, including stale
- * backup headers. Also reject a protective MBR even if GPT headers are
- * damaged. Fresh GPT installation may replace an existing MBR or GPT. */
-static int check_existing_scheme(const ventoy_android_block_io *io,
-                                 const ventoy_android_partition_plan *plan) {
-    uint8_t sector[512];
-    int rc = ventoy_android_read(io, 0, 1, sector);
-    if (rc) return rc;
-    if (plan->layout.style == VENTOY_ANDROID_GPT) return 0;
-    if (sector[510] == 0x55 && sector[511] == 0xaa) {
-        for (unsigned i = 0; i < 4; ++i)
-            if (sector[446 + i * 16 + 4] == 0xee) return -EINVAL;
-    }
-    rc = ventoy_android_read(io, 1, 1, sector);
-    if (rc) return rc;
-    if (!memcmp(sector, "EFI PART", 8)) return -EINVAL;
-    rc = ventoy_android_read(io, io->sector_count - 1, 1, sector);
-    if (rc) return rc;
-    if (!memcmp(sector, "EFI PART", 8)) return -EINVAL;
-    return 0;
-}
-
 /* Shared option validation for preflight and future read-only verification.
  * Does not require mutation callbacks or inspect the current disk scheme. */
 static int plan_installation(const ventoy_android_block_io *io,
@@ -77,8 +55,6 @@ static int preflight_install(
     if (!io->read || !io->write || !io->flush) return -ENOSYS;
     ventoy_android_install_plan candidate = {0};
     int rc = plan_installation(io, options, &candidate, identity);
-    if (rc) return rc;
-    rc = check_existing_scheme(io, &candidate.partitions);
     if (rc) return rc;
     rc = check_cancelled(io);
     if (rc) return rc;
