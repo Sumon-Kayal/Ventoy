@@ -105,7 +105,7 @@ int ventoy_android_inspect_layout(const ventoy_android_block_io *io,
         candidate.efi_start = le32(mbr + 470);
         candidate.efi_sectors = le32(mbr + 474);
     }
-    if (candidate.data_start != 2048 || !candidate.data_sectors ||
+    if (candidate.data_start < 2048 || !candidate.data_sectors ||
         candidate.efi_sectors != 65536) return -ENOENT;
     if (candidate.data_start >= limit ||
         candidate.data_sectors > limit - candidate.data_start ||
