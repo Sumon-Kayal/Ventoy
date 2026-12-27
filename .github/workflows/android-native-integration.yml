@@ -1,0 +1,264 @@
+name: Android Native Image Integration
+
+on:
+  push:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      native_asset_run_id:
+        description: 'Same-repository run containing the native-ventoy-assets artifact'
+        type: string
+        required: true
+      native_manifest_sha256:
+        description: 'Independently verified SHA-256 of manifest.properties'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  synthetic:
+    name: Synthetic file-backed native install/update (not boot qualification)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile native engine and verify both disposable disk images
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash Android/tests/run-native-image-integration.sh --output "$RUNNER_TEMP/native-synthetic" 2>&1 | tee "$RUNNER_TEMP/native-synthetic.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-synthetic-diagnostics
+          path: |
+            ${{ runner.temp }}/native-synthetic.log
+            ${{ runner.temp }}/native-synthetic/report.json
+          retention-days: 3
+          if-no-files-found: error
+
+  upstream:
+    name: Pinned upstream release native install/update
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      native_manifest_sha256: ${{ steps.prepare.outputs.manifest_sha256 }}
+    env:
+      # Independently published by https://www.ventoy.net/en/download.html.
+      # Review both values together when upgrading the pinned release.
+      VENTOY_VERSION: '1.1.19'
+      VENTOY_ARCHIVE_SHA256: '7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9'
+      ASAN_OPTIONS: abort_on_error=1:detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install unprivileged FAT image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mtools
+          test "$(id -u)" -ne 0
+          for tool in mformat mmd mcopy mdir mdel mren; do command -v "$tool"; done
+      - name: Run native asset producer regressions
+        run: python3 -B Android/scripts/test-prepare-ventoy-assets.py -v
+      - name: Download independently pinned upstream release and prepare assets
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/ventoy-linux.tar.gz"
+          curl --fail --location --retry 3 --max-time 180 --max-filesize 134217728 \
+            --proto '=https' --proto-redir '=https' \
+            "https://github.com/ventoy/Ventoy/releases/download/v${VENTOY_VERSION}/ventoy-${VENTOY_VERSION}-linux.tar.gz" -o "$archive"
+          printf '%s  %s\n' "$VENTOY_ARCHIVE_SHA256" "$archive" | sha256sum --check
+          for directory in native-release-assets native-release-assets-repeat; do
+            python3 -B Android/scripts/prepare-ventoy-assets.py \
+              --archive "$archive" --version "$VENTOY_VERSION" \
+              --archive-sha256 "$VENTOY_ARCHIVE_SHA256" --output "$RUNNER_TEMP/$directory"
+          done
+          diff -qr "$RUNNER_TEMP/native-release-assets" "$RUNNER_TEMP/native-release-assets-repeat"
+          digest=$(sha256sum "$RUNNER_TEMP/native-release-assets/manifest.properties" | cut -d ' ' -f1)
+          echo "NATIVE_TEST_MANIFEST_SHA256=$digest" >> "$GITHUB_ENV"
+          echo "manifest_sha256=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Authenticated upstream asset producer"
+            echo "- Ventoy release: $VENTOY_VERSION"
+            echo "- Pinned upstream archive SHA-256: $VENTOY_ARCHIVE_SHA256"
+            echo "- Derived native test manifest SHA-256: $digest"
+            echo "- Source commit: $GITHUB_SHA"
+            echo "- Artifact run: $GITHUB_RUN_ID"
+            echo "- Release builds still require an independently reviewed manifest digest."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Exercise real Ventoy assets through the native engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash Android/tests/run-native-image-integration.sh \
+            --output "$RUNNER_TEMP/native-release-integration" \
+            --assets "$RUNNER_TEMP/native-release-assets" \
+            --manifest-sha256 "$NATIVE_TEST_MANIFEST_SHA256" 2>&1 | tee "$RUNNER_TEMP/native-release-integration.log"
+          echo "MBR/GPT file-backed install, update and reinstall verified. Firmware boot and physical USB remain unqualified." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-release-integration-diagnostics
+          path: |
+            ${{ runner.temp }}/native-release-integration.log
+            ${{ runner.temp }}/native-release-integration/report.json
+          retention-days: 3
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-ventoy-assets
+          path: ${{ runner.temp }}/native-release-assets/
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-release-images
+          path: ${{ runner.temp }}/native-release-integration/
+          retention-days: 3
+          if-no-files-found: error
+
+  native_boot:
+    name: Native ISO execution (${{ matrix.scheme }}, ${{ matrix.firmware }})
+    needs: upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [mbr, gpt]
+        firmware: [bios, uefi]
+    env:
+      SCHEME: ${{ matrix.scheme }}
+      FIRMWARE: ${{ matrix.firmware }}
+      MANIFEST_SHA256: ${{ needs.upstream.outputs.native_manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-release-images
+          path: ${{ runner.temp }}/native-images
+      - name: Install firmware and ISO fixture tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf tesseract-ocr tesseract-ocr-eng \
+            grub-common grub-pc-bin grub-efi-amd64-bin xorriso mtools exfatprogs
+      - name: Verify harness and compile unprivileged exFAT fixture writer
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          python3 -B Android/tests/test_native_boot_harness.py -v
+          fatlib=LinuxGUI/Ventoy2Disk/Lib/exfat/src/libexfat
+          cc -std=gnu11 -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -I"$fatlib" \
+            -c Android/tests/native_boot_fixture.c -o "$RUNNER_TEMP/fixture.o"
+          cc -std=gnu11 -D_FILE_OFFSET_BITS=64 -I"$fatlib" "$RUNNER_TEMP/fixture.o" \
+            "$fatlib"/*.c -o "$RUNNER_TEMP/native-boot-fixture"
+      - name: Build dual-firmware bootable GRUB ISO
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/native-observation"
+          bash Android/tests/build_native_boot_fixture.sh "$RUNNER_TEMP/ventoy-test.iso" \
+            | tee "$RUNNER_TEMP/native-observation/fixture.sha256"
+          xorriso -indev "$RUNNER_TEMP/ventoy-test.iso" -report_el_torito plain \
+            > "$RUNNER_TEMP/native-observation/fixture-boot.log" 2>&1
+          grep -E 'El Torito boot img.*BIOS' "$RUNNER_TEMP/native-observation/fixture-boot.log"
+          grep -E 'El Torito boot img.*UEFI' "$RUNNER_TEMP/native-observation/fixture-boot.log"
+      - name: Boot native install and update images and require ISO execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          observation="$RUNNER_TEMP/native-observation"
+          failed=0
+          for state in installed updated; do
+            image="$RUNNER_TEMP/$SCHEME-$state-boot.img"
+            if python3 -B Android/tests/native_boot_image.py \
+                --images "$RUNNER_TEMP/native-images" --commit "$GITHUB_SHA" \
+                --manifest-sha256 "$MANIFEST_SHA256" --scheme "$SCHEME" --state "$state" \
+                --fixture "$RUNNER_TEMP/ventoy-test.iso" --helper "$RUNNER_TEMP/native-boot-fixture" \
+                --fsck-exfat "$(command -v fsck.exfat)" --output "$image" \
+                > "$observation/$state.json" 2> "$observation/$state-prepare.log" &&
+               bash Android/tests/run_native_boot_case.sh "$image" "$FIRMWARE" "$observation/$state" \
+                2>&1 | tee "$observation/$state-execution.log"; then
+              echo "$SCHEME/$FIRMWARE/$state: ISO execution confirmed." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "$SCHEME/$FIRMWARE/$state: boot fixture failed." >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            fi
+          done
+          echo "UEFI uses non-enforcing OVMF. This GRUB ISO test does not establish OS ISO compatibility or Secure Boot qualification." >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-boot-${{ matrix.scheme }}-${{ matrix.firmware }}
+          path: |
+            ${{ runner.temp }}/native-observation/**/*.log
+            ${{ runner.temp }}/native-observation/**/*.ppm
+            ${{ runner.temp }}/native-observation/*.json
+            ${{ runner.temp }}/native-observation/*.sha256
+          retention-days: 3
+          if-no-files-found: warn
+
+  authenticated:
+    name: Authenticated file-backed native install/update
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate supplied artifact identity and independent manifest digest
+        env:
+          RUN_ID: ${{ inputs.native_asset_run_id }}
+          MANIFEST_SHA256: ${{ inputs.native_manifest_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$MANIFEST_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-ventoy-assets
+          run-id: ${{ inputs.native_asset_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/trusted-native-assets
+      - name: Authenticate assets and verify real native disk images
+        env:
+          MANIFEST_SHA256: ${{ inputs.native_manifest_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash Android/tests/run-native-image-integration.sh --output "$RUNNER_TEMP/native-authenticated" \
+            --assets "$RUNNER_TEMP/trusted-native-assets" --manifest-sha256 "$MANIFEST_SHA256" 2>&1 | tee "$RUNNER_TEMP/native-authenticated.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-authenticated-diagnostics
+          path: |
+            ${{ runner.temp }}/native-authenticated.log
+            ${{ runner.temp }}/native-authenticated/report.json
+          retention-days: 3
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-authenticated-images
+          path: ${{ runner.temp }}/native-authenticated/
+          retention-days: 3
+          if-no-files-found: error

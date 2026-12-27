@@ -1,0 +1,143 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Supply the independently verified manifest digest via -PventoyManifestSha256
+// or VENTOY_MANIFEST_SHA256. Never derive the trust anchor from packaged assets.
+def trustedDigest = providers.gradleProperty('ventoyManifestSha256')
+        .orElse(providers.environmentVariable('VENTOY_MANIFEST_SHA256'))
+        .orElse('').get()
+if (trustedDigest && !(trustedDigest ==~ /[0-9a-fA-F]{64}/)) {
+    throw new GradleException('Invalid trusted Ventoy manifest SHA-256')
+}
+trustedDigest = trustedDigest.toLowerCase(java.util.Locale.ROOT)
+
+def assetRoot = file('src/main/assets/ventoy')
+def requiredAssets = ['boot-mbr.img', 'boot-gpt.img', 'core-mbr.img',
+                      'core-gpt.img', 'efi-secure.img.gz', 'efi-plain.img.gz']
+def sha256 = { File input ->
+    def digest = java.security.MessageDigest.getInstance('SHA-256')
+    input.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        int n
+        while ((n = stream.read(buffer)) != -1) digest.update(buffer, 0, n)
+    }
+    digest.digest().encodeHex().toString()
+}
+
+android {
+    buildFeatures {
+        buildConfig true
+    }
+    namespace 'com.sumon.ventoy'
+    compileSdk 36
+    ndkVersion '28.2.13676358'
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+
+    defaultConfig {
+        applicationId 'com.sumon.ventoy'
+        minSdk 28
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0-dev'
+        buildConfigField 'String', 'VENTOY_MANIFEST_SHA256', '"' + trustedDigest + '"'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+}
+
+dependencies {
+    implementation 'org.tukaani:xz:1.10'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16'
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def release = variant.buildType == 'release'
+        def capitalized = variant.name.capitalize()
+        def verify = tasks.register("verify${capitalized}VentoyAssets") {
+            inputs.property('trustedManifestSha256', trustedDigest)
+            inputs.files(fileTree(assetRoot))
+            doLast {
+                def manifest = new File(assetRoot, 'manifest.properties')
+                if (!trustedDigest) {
+                    if (release || manifest.exists() || requiredAssets.any {
+                        new File(assetRoot, it).exists()
+                    }) {
+                        throw new GradleException('Ventoy assets require an independently supplied manifest SHA-256')
+                    }
+                    logger.lifecycle('Ventoy assets absent: debug build remains preview-only')
+                    return
+                }
+                if (!manifest.isFile() || manifest.length() > 16384 ||
+                        sha256(manifest) != trustedDigest) {
+                    throw new GradleException('Missing or untrusted Ventoy asset manifest')
+                }
+                def props = new Properties()
+                manifest.withInputStream { props.load(it) }
+                if (props.getProperty('format') != '1' ||
+                        !(props.getProperty('version', '') ==~ /[0-9][A-Za-z0-9._-]{0,62}/) ||
+                        props.getProperty('core-mbr.img.lba') != '1' ||
+                        props.getProperty('core-gpt.img.lba') != '34') {
+                    throw new GradleException('Invalid Ventoy manifest metadata')
+                }
+                requiredAssets.each { name ->
+                    def asset = new File(assetRoot, name)
+                    def expected = props.getProperty(name + '.sha256', '')
+                    if (!asset.isFile() || !(expected ==~ /[0-9a-fA-F]{64}/) ||
+                            !sha256(asset).equalsIgnoreCase(expected)) {
+                        throw new GradleException("Missing or invalid Ventoy asset: ${name}")
+                    }
+                }
+                ['secure', 'plain'].each { mode ->
+                    def expected = props.getProperty("efi-${mode}.img.sha256", '')
+                    def digest = java.security.MessageDigest.getInstance('SHA-256')
+                    long total = 0
+                    new File(assetRoot, "efi-${mode}.img.gz").withInputStream { raw ->
+                        new java.util.zip.GZIPInputStream(raw).withCloseable { stream ->
+                            byte[] buffer = new byte[65536]
+                            int n
+                            while ((n = stream.read(buffer)) != -1) {
+                                total += n
+                                if (total > 33554432) throw new GradleException('Oversized EFI image')
+                                digest.update(buffer, 0, n)
+                            }
+                        }
+                    }
+                    if (total != 33554432 || !digest.digest().encodeHex().toString().equalsIgnoreCase(expected)) {
+                        throw new GradleException("Invalid raw EFI image: ${mode}")
+                    }
+                }
+            }
+        }
+        tasks.configureEach { task ->
+            if (task.name == "pre${capitalized}Build" ||
+                    task.name == "merge${capitalized}Assets") {
+                task.dependsOn(verify)
+            }
+        }
+    }
+}

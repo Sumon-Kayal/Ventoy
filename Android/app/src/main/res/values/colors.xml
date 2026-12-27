@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1565C0</color>
+    <color name="screen_background">#F4F6FA</color>
+    <color name="screen_surface">#FFFFFF</color>
+    <color name="screen_outline">#DCE2EA</color>
+    <color name="screen_secondary_text">#48576A</color>
+    <color name="primary_action_background">#1565C0</color>
+    <color name="primary_action_text">#FFFFFF</color>
+    <color name="disabled_action_background">#E1E5ED</color>
+    <color name="disabled_action_text">#596577</color>
+</resources>

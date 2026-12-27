@@ -144,7 +144,6 @@ int fatfs_entry_lfn_exists(struct lfn_cache *lfn, struct fat_dir_entry *entry)
          (entry->Name[0]!=FILE_HEADER_BLANK) &&
          (entry->Name[0]!=FILE_HEADER_DELETED) &&
          (entry->Attr!=FILE_ATTR_VOLUME_ID) &&
-         (!(entry->Attr&FILE_ATTR_SYSHID)) &&
          (lfn->no_of_strings) )
         return 1;
     else
@@ -159,8 +158,7 @@ int fatfs_entry_sfn_only(struct fat_dir_entry *entry)
     if ( (entry->Attr!=FILE_ATTR_LFN_TEXT) &&
          (entry->Name[0]!=FILE_HEADER_BLANK) &&
          (entry->Name[0]!=FILE_HEADER_DELETED) &&
-         (entry->Attr!=FILE_ATTR_VOLUME_ID) &&
-         (!(entry->Attr&FILE_ATTR_SYSHID)) )
+         (!(entry->Attr&FILE_ATTR_VOLUME_ID)) )
         return 1;
     else
         return 0;
@@ -181,7 +179,7 @@ int fatfs_entry_is_dir(struct fat_dir_entry *entry)
 //-----------------------------------------------------------------------------
 int fatfs_entry_is_file(struct fat_dir_entry *entry)
 {
-    if (entry->Attr & FILE_TYPE_FILE)
+    if (!(entry->Attr & (FILE_TYPE_DIR | FILE_ATTR_VOLUME_ID)) && entry->Attr != FILE_ATTR_LFN_TEXT)
         return 1;
     else
         return 0;
